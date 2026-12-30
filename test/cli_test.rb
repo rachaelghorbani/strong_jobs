@@ -282,6 +282,23 @@ class CLITest < Minitest::Test
     assert_equal %w[AJob BJob CJob], run_cli("check")[1].scan(/^(\w+)  /).flatten.sort
   end
 
+  def test_the_script_for_real_commits_tells_crashes_from_unsafe_changes
+    change_job "user"
+    commit
+    shas = ["user, account", "user, account", "user, ("].map do |params|
+      change_job params
+      commit
+      IO.popen(["git", "-C", @dir, "rev-parse", "HEAD"], &:read).chomp
+    end
+    list = File.join(@dir, "list.txt")
+    File.write list, shas.map { |sha| "test/app #{sha}\n" }.join
+    env = { "GIT_CONFIG_COUNT" => "1", "GIT_CONFIG_KEY_0" => "url.#{@dir}.insteadOf", "GIT_CONFIG_VALUE_0" => "https://github.com/test/app.git" }
+    out, err, status = Open3.capture3(env, "sh", File.expand_path("../docs/check_real_commits.sh", __dir__), File.join(@dir, "out"), list)
+    assert status.success?, err
+    assert_equal "test/app #{shas[0]}\n", out
+    assert_includes err, "Couldn't check test/app #{shas[2]}"
+  end
+
   # Finding where to compare from
 
   def test_which_branch_it_compares_with
