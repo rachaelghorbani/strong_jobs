@@ -2,8 +2,7 @@ module StrongJobs
   # The arguments one call passes: how many positional ones, and which keywords.
   # A call is dynamic when the code alone can't tell us, as in perform_later(*args).
   Arguments = Data.define(:count, :keywords, :dynamic) do
-    def self.from(node)
-      nodes = node&.arguments || []
+    def self.from(nodes)
       keywords = []
       dynamic = false
 
@@ -11,7 +10,7 @@ module StrongJobs
         *nodes, hash = nodes
         hash.elements.each do |element|
           key = element.key if element.is_a?(Prism::AssocNode)
-          key.is_a?(Prism::SymbolNode) ? keywords << key.unescaped.to_sym : dynamic = true
+          key.is_a?(Prism::SymbolNode) ? keywords << key.unescaped.scrub.to_sym : dynamic = true
         end
       end
       dynamic ||= nodes.any? { |n| n.is_a?(Prism::SplatNode) || n.is_a?(Prism::ForwardingArgumentsNode) }
@@ -35,7 +34,7 @@ module StrongJobs
         required_keywords: names.(required),
         optional_keywords: names.(optional),
         keyword_rest: params&.keyword_rest.is_a?(Prism::KeywordRestParameterNode) || forwards,
-        source: "#{node.name}#{"(#{params.slice.gsub(/\s+/, " ")})" if params}"
+        source: "#{node.name}#{"(#{params.slice.scrub.gsub(/\s+/, " ")})" if params}"
       )
     end
 
@@ -43,16 +42,18 @@ module StrongJobs
     def keywords = required_keywords + optional_keywords
     def max = rest ? Float::INFINITY : positional.size
 
+    def takes_keywords? = keywords.any? || keyword_rest
+
+    # How many positional arguments and which keywords this method would get from a call.
+    # Ruby turns keywords into one last hash when a method takes no keywords.
+    def received(arguments)
+      return [arguments.count, arguments.keywords] if takes_keywords? || arguments.keywords.empty?
+      [arguments.count + 1, []]
+    end
+
     # Returns nil if Ruby would accept the call, or [kind, error message].
     def problem_with(arguments)
-      count, passed = arguments.count, arguments.keywords
-
-      # Ruby turns keywords into one last hash when a method takes no keywords.
-      if keywords.empty? && !keyword_rest && passed.any?
-        count += 1
-        passed = []
-      end
-
+      count, passed = received(arguments)
       missing = required_keywords - passed
       unknown = keyword_rest ? [] : passed - keywords
 
@@ -68,13 +69,14 @@ module StrongJobs
     end
 
     # Names of arguments this method needs that the call doesn't send.
-    def missing_from(arguments) = required.drop(arguments.count) + (required_keywords - arguments.keywords)
+    def missing_from(arguments) = required.drop(received(arguments).first) + (required_keywords - arguments.keywords)
 
     # Names of arguments the call sends that this method doesn't take. The call only has names for
     # keywords, so the other names come from the method it was written for.
     def not_taken_from(arguments, sender)
-      extra = rest ? [] : sender.positional.first(arguments.count).drop(positional.size)
-      extra += arguments.keywords - keywords unless keyword_rest
+      sent, sent_keywords = sender.received(arguments)
+      extra = rest ? [] : sender.positional.first(sent).drop(positional.size)
+      extra += sent_keywords - keywords unless keyword_rest || received(arguments).first.between?(arguments.count + 1, max)
       extra
     end
 
@@ -90,13 +92,19 @@ module StrongJobs
     # True if a value passed for one argument would now land in a different one.
     def reordered_by?(other, count)
       old_names, new_names = positional, other.positional
-      return false if rest || other.rest
-
       old_names.first(count).each_with_index.any? do |name, i|
         next if name == new_names[i]
         new_names.include?(name) || old_names.include?(new_names[i])
       end
     end
+
+    # True if both methods take an argument with the same name in different positions.
+    def moves?(other)
+      (positional & other.positional).compact.any? { |name| positional.index(name) != other.positional.index(name) }
+    end
+
+    # Names that are positional in one method and keywords in the other.
+    def switched(other) = (positional & other.keywords) | (keywords & other.positional)
 
     private
 

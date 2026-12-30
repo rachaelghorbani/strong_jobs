@@ -4,17 +4,21 @@ module StrongJobs
   Method = Data.define(:name, :signature, :owner, :path, :line)
 
   # A class or module as one file defines it. Ruby lets several files add to the same class.
-  Definition = Data.define(:name, :superclass, :includes, :methods, :nesting)
+  Definition = Data.define(:name, :superclass, :prepends, :includes, :methods, :nesting)
 
   # A call on a class, like ExportJob.perform_later(user).
   Call = Data.define(:constant, :nesting, :name, :arguments, :runs_now, :path, :line)
 
-  # A class used as a value, like `job_class = ExportJob`.
+  # A class used as a value, like `job_class = ExportJob` or "ExportJob".constantize.
   Reference = Data.define(:constant, :nesting)
 
   # Reads one Ruby file, without running it, and records what the checks need.
   class SourceFile < Prism::Visitor
-    attr_reader :definitions, :calls, :references, :errors
+    SENDS = %i[public_send send __send__].freeze
+    # Calls that may queue the job without us seeing how.
+    INDIRECT = [*SENDS, :method, :public_method].freeze
+
+    attr_reader :path, :definitions, :calls, :references, :errors
 
     def initialize(path, source)
       @path = path
@@ -58,6 +62,11 @@ module StrongJobs
       constant_name(node) ? refer(node) : super
     end
 
+    def visit_string_node(node)
+      name = node.unescaped.scrub
+      @references << Reference.new(constant: "::#{name}", nesting: []) if name.match?(/\A[A-Z]\w*(::[A-Z]\w*)*\z/)
+    end
+
     def visit_call_node(node)
       # ExportJob.new(user).perform_now never goes through the queue.
       @run_now[node.receiver] = true if %i[perform perform_now].include?(node.name)
@@ -72,7 +81,7 @@ module StrongJobs
     def define(node, superclass)
       name = full_name(constant_name(node.constant_path) || "?")
       before = [@current, @singleton]
-      @current = Definition.new(name:, superclass:, includes: [], methods: {}, nesting: @nesting.dup)
+      @current = Definition.new(name:, superclass:, prepends: [], includes: [], methods: {}, nesting: @nesting.dup)
       @singleton = false
       @definitions << @current
       @nesting.unshift(name)
@@ -88,7 +97,7 @@ module StrongJobs
 
     def constant_name(node)
       node.full_name if node.is_a?(Prism::ConstantReadNode) || node.is_a?(Prism::ConstantPathNode)
-    rescue Prism::ConstantPathNode::DynamicPartsInConstantPathError
+    rescue Prism::ConstantPathNode::DynamicPartsInConstantPathError, Prism::ConstantPathNode::MissingNodesInConstantPathError
       nil
     end
 
@@ -97,20 +106,30 @@ module StrongJobs
     end
 
     def record_call(node)
+      name, arguments = node.name, node.arguments&.arguments || []
+      # ExportJob.public_send(:perform_later, user) is the same as ExportJob.perform_later(user).
+      if SENDS.include?(name) && (arguments.first.is_a?(Prism::SymbolNode) || arguments.first.is_a?(Prism::StringNode))
+        name, arguments = arguments.first.unescaped.scrub.to_sym, arguments.drop(1)
+      end
+
       receiver = node.receiver
       # ExportJob.set(wait: 1.day).perform_later leads back to ExportJob.
-      receiver = receiver.receiver while receiver.is_a?(Prism::CallNode) && receiver.name == :set
+      while receiver.is_a?(Prism::CallNode) && receiver.name == :set
+        @receivers[receiver] = true
+        receiver = receiver.receiver
+      end
 
       if (constant = constant_name(receiver))
-        @receivers[receiver] = true
-      elsif node.name == :perform_later && @current && own_class?(receiver)
+        # Left out of @receivers, the class counts as passed around. That includes a saved `ExportJob.set(...)`.
+        @receivers[receiver] = true unless INDIRECT.include?(name) || (name == :set && !@receivers.key?(node))
+      elsif name == :perform_later && @current && own_class?(receiver)
         constant = "::#{@current.name}"
       else
         return
       end
 
-      @calls << Call.new(constant:, nesting: @nesting.dup, name: node.name, arguments: Arguments.from(node.arguments),
-                         runs_now: node.name == :perform_now || @run_now.key?(node),
+      @calls << Call.new(constant:, nesting: @nesting.dup, name:, arguments: Arguments.from(arguments),
+                         runs_now: name == :perform_now || @run_now.key?(node),
                          path: @path, line: node.location.start_line)
     end
 
@@ -122,7 +141,8 @@ module StrongJobs
 
     def include_modules(node)
       return unless @current && %i[include prepend].include?(node.name)
-      (node.arguments&.arguments || []).each { |a| @current.includes << (constant_name(a) || "?") }
+      modules = (node.arguments&.arguments || []).filter_map { |a| constant_name(a) }
+      (node.name == :prepend ? @current.prepends : @current.includes).unshift(*modules)
     end
   end
 end

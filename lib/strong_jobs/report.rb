@@ -13,35 +13,52 @@ module StrongJobs
     private
 
     def describe(finding)
+      hint, steps = advice(finding)
       [
         "#{finding.job}  #{finding.after.path}:#{finding.after.line}",
         "  - #{finding.before.signature.source}\n  + #{finding.after.signature.source}",
         *finding.problems.group_by(&:where).map { |where, problems| explain(where, problems) },
-        "  Safe way:\n" + steps(finding).each_with_index.map { |step, i| "    #{i + 1}. #{step}" }.join("\n")
+        "  Safe way:#{hint}\n" + steps.each_with_index.map { |step, i| "    #{i + 1}. #{step}" }.join("\n")
       ].join("\n\n")
     end
 
     def explain(where, problems)
-      verb = problems.any? { |p| p.call && !p.call.arguments.dynamic } ? "will" : "may"
+      verb = problems.flat_map(&:calls).any? { |c| !c.arguments.dynamic } ? "will" : "may"
       title = if where == :queue
         "Jobs already in the queue #{verb} break when the new code runs them:"
       else
         "Servers still running the old code #{verb} break on jobs the new code sends:"
       end
-      lines = problems.flat_map do |p|
-        ["    #{p.error || "The arguments are in a different order, so values land in the wrong place"}",
-         ("      queued at #{p.call.path}:#{p.call.line}" if p.call)]
-      end
-      ["  #{title}", *lines.compact].join("\n")
+      lines = problems.flat_map { |p| ["    #{p.error}", *p.calls.map { |c| "      queued at #{c.path}:#{c.line}" }] }
+      ["  #{title}", *lines].join("\n")
     end
 
-    def steps(finding)
-      problems = finding.problems
-      if problems.any? { |p| p.kind == :reordered }
-        return ["Keep the existing arguments in the same order, and add new ones at the end.",
-                "If the order has to change, make a new job class and switch to it."]
-      end
+    NEW_JOB = ["In this deploy, add a new job class with the new arguments, and leave this one as it was. Don't queue it yet.",
+               "In the next deploy, queue the new job instead of this one.",
+               "Once the old jobs have run, delete this one."].freeze
 
+    # A short hint, or nil, and the steps to follow.
+    def advice(finding)
+      old, new, problems = finding.before.signature, finding.after.signature, finding.problems
+
+      if (names = old.switched(new)).any?
+        [" One method can't take #{list(names)} both ways. Use a different name for the new one, or a new job class:", NEW_JOB]
+      elsif old.moves?(new) || problems.any? { |p| p.kind == :reordered }
+        [" Keep the existing arguments in the same order, and add new ones at the end. If you can't, use a new job class:", NEW_JOB]
+      elsif problems.any? { |p| unnamed?(p) || ((old.rest || new.rest) && p.kind.end_with?("_arguments")) }
+        [nil, NEW_JOB]
+      else
+        [nil, two_deploys(problems)]
+      end
+    end
+
+    # Without a name, there's nothing to give a default value to, as with perform(user, (a, b)).
+    def unnamed?(problem)
+      names = problem.missing + problem.extra
+      names.empty? || names.include?(nil)
+    end
+
+    def two_deploys(problems)
       queue, old_server = problems.partition { |p| p.where == :queue }
       added = queue.flat_map(&:missing) | old_server.flat_map(&:extra)
       removed = queue.flat_map(&:extra) | old_server.flat_map(&:missing)

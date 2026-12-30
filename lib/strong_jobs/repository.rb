@@ -4,70 +4,100 @@ module StrongJobs
   # Reads two versions of the app from git. It never checks anything out or changes files.
   class Repository
     # Folders we don't read, unless they're inside app, like app/jobs/features.
-    SKIPPED = %r{\A(?:(?!app/)[^/]+/)*(?:spec|test|features|vendor|node_modules|tmp)/|(\A|/)db/(migrate|seeds)}
+    SKIPPED = %r{\A(?:(?!app/)[^/]+/)*(?:spec|test|features|vendor|node_modules|tmp)/|(\A|/)db/seeds}
+    SCHEDULE = %r{(\A|/)config/(recurring|schedule)\.ya?ml\z}
+    APP = %r{(\A|/)\Kconfig/application\.rb\z}
     DEFAULT_BASES = %w[origin/main origin/master main master].freeze
 
-    attr_reader :base
+    attr_reader :warnings
 
     # head is a commit, or nil for the files as they are on disk right now.
     def initialize(directory, base: nil, head: nil)
       @directory = directory
       @directory = git("rev-parse", "--show-toplevel").chomp
+      @warnings = []
       @head = commit(head) if head
-      target = base ? commit(base) : default_base
       # Compare with where the branch started, so newer work on main isn't blamed on it.
-      @base = git("merge-base", target, @head || "HEAD").chomp
-      @parsed = {}
+      @base = branch_point(base ? commit(base) : default_base)
     end
 
-    def before = @before ||= codebase(tree(@base))
-
-    def after = @after ||= @head ? codebase(tree(@head)) : codebase(tree(@base).except(*changed), on_disk)
+    # The old and new version of each app in the repo. Most repos have just one.
+    def apps
+      old_roots, new_roots = roots(before), roots(after)
+      pairs = (old_roots & new_roots).map { |root| [root, root] }
+      gone, added = old_roots - new_roots, new_roots - old_roots
+      pairs << [gone.first, added.first] if gone.one? && added.one?
+      pairs = [[nil, nil]] if pairs.empty?
+      pairs.map { |old, new| [app(before, old, old_roots), app(after, new, new_roots)] }
+    end
 
     private
 
-    def codebase(blobs, files = [])
-      missing = blobs.reject { |path, sha| @parsed.key?([path, sha]) }
-      read(missing.values).zip(missing) { |source, key| @parsed[key] = SourceFile.new(key.first, source) }
-      Codebase.new(blobs.map { |key| @parsed[key] } + files)
+    def before = @before ||= parse(contents(tree(@base)))
+
+    def after = @after ||= before.except(*changes.keys).merge(parse(changes.compact, changed: true))
+
+    def roots(files) = files.keys.grep(APP).map { |path| path.sub(APP, "") }
+
+    # The files in one app, plus any that aren't in an app, since those may be shared.
+    def app(files, root, roots)
+      Codebase.new(files.filter_map do |path, file|
+        home = roots.select { |r| path.start_with?(r) }.max_by(&:size)
+        file if root.nil? || home.nil? || home == root
+      end)
     end
 
-    def on_disk
-      changed.filter_map do |path|
-        full_path = File.join(@directory, path)
-        next unless File.file?(full_path)
+    def parse(sources, changed: false)
+      sources.filter_map do |path, source|
+        next [path, ScheduleFile.new(path, source)].tap { |_, file| skip(path, file.errors.first) if file.errors.any? } if path.match?(SCHEDULE)
 
-        file = SourceFile.new(path, File.read(full_path, encoding: "UTF-8"))
-        raise Error, "#{path} has a syntax error: #{file.errors.first}" if file.errors.any?
-        file
+        file = SourceFile.new(path, source)
+        if file.errors.any? && path.include?("templates/") && source.include?("<%")
+          skip(path, "it looks like a template") if changed
+          next
+        end
+        raise Error, "#{path} has a syntax error: #{file.errors.first}" if changed && file.errors.any?
+        [path, file]
+      end.to_h
+    end
+
+    def skip(path, reason) = @warnings |= ["Skipped #{path}: #{reason}"]
+
+    # Path => new contents, or nil if the file was deleted.
+    def changes
+      @changes ||= if @head
+        old, new = tree(@base), tree(@head)
+        (old.keys - new.keys).to_h { |path| [path, nil] }.merge(contents(new.reject { |path, sha| old[path] == sha }))
+      else
+        paths = git("diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", @base).split("\0") |
+          git("ls-files", "--others", "--exclude-standard", "-z").split("\0")
+        paths.select { |path| read?(path) }.to_h do |path|
+          full_path = File.join(@directory, path)
+          [path, (File.read(full_path, encoding: "UTF-8") if File.file?(full_path))]
+        end
       end
     end
 
-    def changed
-      @changed ||= (git("diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", @base).split("\0") +
-        git("ls-files", "--others", "--exclude-standard", "-z").split("\0")).uniq.select { |path| ruby?(path) }
-    end
-
-    # Path => blob id, for every Ruby file in a commit.
+    # Path => blob id, for every file we read in a commit.
     def tree(ref)
       git("ls-tree", "-r", "-z", ref).split("\0").filter_map do |entry|
         details, path = entry.split("\t", 2)
         mode, _type, sha = details.split
-        [path, sha] if mode.start_with?("100") && ruby?(path)
+        [path, sha] if mode.start_with?("100") && read?(path)
       end.to_h
     end
 
-    def ruby?(path) = path.end_with?(".rb", ".rake") && !path.match?(SKIPPED)
+    def read?(path) = path.end_with?(".rb", ".rake") && !path.match?(SKIPPED) || path.match?(SCHEDULE)
 
     # Reads many files with one git command, which is much faster than one each.
-    def read(shas)
-      return [] if shas.empty?
+    def contents(blobs)
+      return {} if blobs.empty?
       output, status = Open3.capture2("git", "-C", @directory, "cat-file", "--batch",
-                                      stdin_data: shas.join("\n") + "\n", binmode: true)
+                                      stdin_data: blobs.values.join("\n") + "\n", binmode: true)
       raise Error, "git couldn't read the files" unless status.success?
 
       position = 0
-      shas.map do
+      blobs.transform_values do
         line_end = output.index("\n", position)
         size = output[position...line_end].split.last.to_i
         source = output[line_end + 1, size]
@@ -82,19 +112,33 @@ module StrongJobs
       rescue Error
         next
       end
-      raise Error, "Couldn't find main or master. Say what to compare with: strong_jobs check --base BRANCH"
+      raise Error, "Couldn't find main or master. Say what to compare with: strong_jobs check --base BRANCH#{shallow_hint}"
+    end
+
+    def branch_point(target)
+      git("merge-base", target, @head || "HEAD").chomp
+    rescue Error
+      raise Error, "Couldn't find where this branch started: it has no history in common with what it's compared with#{shallow_hint}"
+    end
+
+    def shallow_hint
+      return unless git("rev-parse", "--is-shallow-repository").chomp == "true"
+      "\nThis is a shallow clone, so some history is missing. Run git fetch --unshallow, or in GitHub Actions " \
+        "add fetch-depth: 0 to actions/checkout."
     end
 
     def commit(name)
       git("rev-parse", "--verify", "--quiet", "--end-of-options", "#{name}^{commit}").chomp
     rescue Error
-      raise Error, "Couldn't find #{name} in this git repository"
+      raise Error, "Couldn't find #{name} in this git repository#{shallow_hint}"
     end
 
     def git(*arguments)
       output, error, status = Open3.capture3("git", "-C", @directory, *arguments)
       raise Error, error.empty? ? "git #{arguments.first} failed" : error.strip unless status.success?
       output.force_encoding("UTF-8")
+    rescue Errno::ENOENT
+      raise Error, "strong_jobs needs git, but git isn't installed"
     end
   end
 end

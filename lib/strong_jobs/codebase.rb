@@ -6,25 +6,25 @@ module StrongJobs
       @definitions = files.flat_map(&:definitions).group_by(&:name)
     end
 
-    def jobs = @jobs ||= @definitions.keys.select { |name| job?(name) }
+    def classes = @definitions.keys
+
+    def jobs = @jobs ||= classes.select { |name| job?(name) }
 
     # The perform method a job runs, which may come from a parent class or a module.
     # Returns nil if there isn't one, or if part of the class is somewhere we can't see.
     def perform_method(name, seen = [])
       return if seen.include?(name) || !(parts = @definitions[name])
-      seen += [name]
+      seen << name
 
-      own = parts.filter_map { |d| d.methods[:perform] }.last
-      return own if own
+      perform_from(parts, :prepends, seen) || parts.filter_map { |d| d.methods[:perform] }.last ||
+        perform_from(parts, :includes, seen) || perform_method(parent_of(name), seen)
+    end
 
-      parts.each do |definition|
-        definition.includes.each do |mod|
-          found = perform_method(resolve(mod, [name, *definition.nesting]), seen)
-          return found if found
-        end
-      end
+    # The class at the top of the family tree, if it's one we can't see, such as a class from a gem.
+    def unseen_parent(name, seen = [])
+      return if seen.include?(name)
       parent = parent_of(name)
-      perform_method(parent, seen) if parent
+      @definitions.key?(parent) ? unseen_parent(parent, seen + [name]) : parent
     end
 
     # Calls that put this job in the queue.
@@ -37,13 +37,23 @@ module StrongJobs
       calls_to(name).any?(&:runs_now) && queued_calls(name).empty? && !passed_around?(name)
     end
 
-    # True if the class is used as a value, so it may be queued somewhere we can't follow.
+    # True if the class or its name is used as a value, so it may be queued somewhere we can't follow.
     def passed_around?(name)
       @references ||= @files.flat_map(&:references).map { |r| resolve(r.constant, r.nesting) }.to_set
       @references.include?(name)
     end
 
     private
+
+    def perform_from(parts, kind, seen)
+      parts.each do |definition|
+        definition.public_send(kind).each do |mod|
+          found = perform_method(resolve(mod, [definition.name, *definition.nesting]), seen)
+          return found if found
+        end
+      end
+      nil
+    end
 
     def calls_to(name)
       @calls ||= @files.flat_map(&:calls).group_by { |c| resolve(c.constant, c.nesting) }

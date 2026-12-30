@@ -14,7 +14,7 @@ class SignatureTest < Minitest::Test
   def test_matches_what_active_job_does
     PARAMS.product(CALLS).each do |params, call|
       signature = StrongJobs::Signature.from(Prism.parse("def perform(#{params}); end").value.statements.body.first)
-      arguments = StrongJobs::Arguments.from(Prism.parse("x(#{call})").value.statements.body.first.arguments)
+      arguments = StrongJobs::Arguments.from(Prism.parse("x(#{call})").value.statements.body.first.arguments&.arguments || [])
       expected = error_from_active_job(params, call)
       actual = signature.problem_with(arguments)&.last
       expected ? assert_equal(expected, actual, "perform(#{params}) called with (#{call})") : assert_nil(actual, "perform(#{params}) called with (#{call})")

@@ -18,12 +18,20 @@ module StrongJobs
       raise Error, parser.help unless @arguments == ["check"]
 
       repository = Repository.new(@directory, **@options)
-      findings = Checker.new(repository.before, repository.after).findings
-      findings.reject! { |f| @ignored.include?(f.job) }
+      checkers = repository.apps.map { |before, after| Checker.new(before, after) }
+      ignored, findings = Checker.merge(checkers.flat_map(&:findings)).partition { |f| @ignored.include?(f.job) }
+
+      warnings = repository.warnings | checkers.flat_map(&:warnings)
+      unused = @ignored - ignored.map(&:job)
+      warnings += unused.map { |job| "--ignore #{job} didn't match any unsafe change" }
+      warnings.each { |warning| @err.puts "Warning: #{warning}" }
       @out.puts Report.new(findings)
       findings.empty? ? 0 : 1
     rescue Error, OptionParser::ParseError => e
       @err.puts e.message
+      2
+    rescue StandardError, SystemStackError => e
+      @err.puts "strong_jobs crashed. This is a bug in strong_jobs, not in your app.", e.full_message(highlight: false)
       2
     end
 

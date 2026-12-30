@@ -1,49 +1,71 @@
 module StrongJobs
-  # One thing that would go wrong. `where` is :queue (old job, new code) or :old_server (new job, old code).
-  Problem = Data.define(:where, :kind, :missing, :extra, :error, :call)
+  # One thing that would go wrong, and the calls that cause it.
+  # `where` is :queue (old job, new code) or :old_server (new job, old code).
+  Problem = Data.define(:where, :kind, :missing, :extra, :error, :calls)
 
   Finding = Data.define(:job, :before, :after, :problems)
 
-  # Compares two versions of the app.
+  # Compares two versions of an app.
   class Checker
+    # Puts the calls behind the same problem together.
+    def self.combine(problems)
+      problems.group_by { |p| p.with(calls: []) }.map do |problem, same|
+        problem.with(calls: same.flat_map(&:calls).uniq { |c| [c.path, c.line] })
+      end
+    end
+
+    # A job shared by several apps in one repo is found once for each app.
+    def self.merge(findings)
+      findings.group_by { |f| f.with(problems: []) }.map do |finding, same|
+        finding.with(problems: combine(same.flat_map(&:problems)))
+      end
+    end
+
     def initialize(before, after)
       @before = before
       @after = after
     end
 
     def findings
-      changed_jobs.filter_map do |(old, new), jobs|
-        next if jobs.all? { |job| @before.only_runs_now?(job) && @after.only_runs_now?(job) }
-
+      # Jobs that share a perform method, such as a parent and its children, are checked together.
+      changed(@before.jobs & @after.jobs).group_by(&:last).filter_map do |(old, new), pairs|
+        jobs = pairs.map(&:first)
         problems = queue_problems(jobs, old.signature, new.signature) +
           old_server_problems(jobs, old.signature, new.signature)
         next if problems.empty?
 
         Finding.new(job: jobs.include?(new.owner) ? new.owner : jobs.first, before: old, after: new,
-                    problems: problems.uniq { |p| [p.where, p.kind, p.missing, p.extra] })
+                    problems: Checker.combine(problems))
+      end
+    end
+
+    def warnings
+      changed((@before.classes & @after.classes) - (@before.jobs & @after.jobs)).filter_map do |name, _|
+        next unless (parent = @after.unseen_parent(name))
+        "Skipped #{name}: its parent class #{parent} isn't in this repo, so strong_jobs can't tell if it's an Active Job."
       end
     end
 
     private
 
-    # Jobs that share a perform method, such as a parent and its children, are checked together.
-    def changed_jobs
-      (@before.jobs & @after.jobs).filter_map do |job|
-        old, new = @before.perform_method(job), @after.perform_method(job)
-        [[old, new], job] if old && new && old.signature != new.signature
-      end.group_by(&:first).transform_values { |pairs| pairs.map(&:last) }
+    # [name, [old perform, new perform]] for each class whose perform takes different arguments now.
+    def changed(names)
+      names.map { |name| [name, [@before.perform_method(name), @after.perform_method(name)]] }
+           .select { |_, (old, new)| old && new && old.signature != new.signature }
     end
 
     # Jobs queued before the deploy, run by the new code.
     def queue_problems(jobs, old, new)
+      return [] if jobs.all? { |job| @before.only_runs_now?(job) }
+
       calls = jobs.flat_map { |job| @before.queued_calls(job) }
       known = calls.reject { |c| c.arguments.dynamic }.select { |c| old.problem_with(c.arguments).nil? }
-      problems = known.filter_map { |c| problem(:queue, new, old, c.arguments, c) }
+      problems = known.filter_map { |c| problem(:queue, new, old, c.arguments, [c]) }
 
       # If we can't see every call, fall back to what the old method would have accepted.
       if known.empty? || calls.any? { |c| c.arguments.dynamic } || jobs.any? { |job| @before.passed_around?(job) }
         limit = new.positional.size + 1
-        problems += old.possible_arguments(limit).filter_map { |a| problem(:queue, new, old, a, nil) }
+        problems += old.possible_arguments(limit).filter_map { |a| problem(:queue, new, old, a, []) }
       end
       problems
     end
@@ -53,24 +75,33 @@ module StrongJobs
     def old_server_problems(jobs, old, new)
       unclear, known = jobs.flat_map { |job| @after.queued_calls(job) }.partition { |c| c.arguments.dynamic }
       problems = known.reject { |c| new.problem_with(c.arguments) }
-                      .filter_map { |c| problem(:old_server, old, new, c.arguments, c) }
+                      .filter_map { |c| problem(:old_server, old, new, c.arguments, [c]) }
 
       # A call that has just started using *args or **options may be sending the new arguments.
       if unclear.any? && jobs.none? { |job| @before.queued_calls(job).any? { |c| c.arguments.dynamic } }
         problems += new.possible_arguments(old.positional.size + 1)
-                       .filter_map { |a| problem(:old_server, old, new, a, unclear.first) }
+                       .filter_map { |a| problem(:old_server, old, new, a, unclear) }
       end
       problems
     end
 
     # Would `receiver` run arguments that were written for `sender`?
-    def problem(where, receiver, sender, arguments, call)
-      kind, error = receiver.problem_with(arguments)
-      kind ||= :reordered if sender.reordered_by?(receiver, arguments.count)
+    def problem(where, receiver, sender, arguments, calls)
+      kind, error = receiver.problem_with(arguments) || wrong_values(receiver, sender, arguments)
       return unless kind
 
-      Problem.new(where:, kind:, error:, call:, missing: receiver.missing_from(arguments),
+      Problem.new(where:, kind:, error:, calls:, missing: receiver.missing_from(arguments),
                   extra: receiver.not_taken_from(arguments, sender))
+    end
+
+    # Changes that don't raise an error, but give perform the wrong values.
+    def wrong_values(receiver, sender, arguments)
+      hashed = receiver.takes_keywords? || !sender.takes_keywords? ? [] : arguments.keywords & receiver.positional
+      if hashed.any?
+        [:hashed, "No error, but `#{hashed.first}` would be a hash with the value inside it"]
+      elsif sender.reordered_by?(receiver, arguments.count)
+        [:reordered, "No error, but the arguments are in a different order, so values land in the wrong place"]
+      end
     end
   end
 end

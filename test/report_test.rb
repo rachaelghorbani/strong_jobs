@@ -16,7 +16,59 @@ class ReportTest < Minitest::Test
   def test_swapped_arguments
     findings = check("a, b", "b, a", calls: "ExportJob.perform_later(1, 2)")
     text = StrongJobs::Report.new(findings).to_s
-    assert_includes text, "The arguments are in a different order"
-    assert_includes text, "make a new job class"
+    assert_includes text, "the arguments are in a different order"
+    assert_includes text, "add a new job class"
+  end
+
+  def test_an_argument_that_becomes_a_keyword_or_the_reverse
+    [report("user", "user:", calls: "ExportJob.perform_later(1)", new_calls: "ExportJob.perform_later(user: 1)"),
+     report("user:", "user", calls: "ExportJob.perform_later(user: 1)", new_calls: "ExportJob.perform_later(1)"),
+     # Sure, commit c6bdf49f1
+     report("account, user = nil", "account, user: nil", calls: "ExportJob.perform_later(1, 2)", new_calls: "ExportJob.perform_later(1, user: 2)")].each do |text|
+      assert_includes text, "One method can't take `user` both ways"
+      assert_includes text, "a new job class"
+      refute_includes text, "with a default value"
+    end
+  end
+
+  def test_arguments_without_a_usable_name
+    [report("*args", "user", calls: "ExportJob.perform_later(1, 2)"), report("*args", "user"),
+     report("user", "user, (a, b)", calls: "ExportJob.perform_later(1)")].each do |text|
+      refute_includes text, "deploy, ."
+      assert_includes text, "add a new job class"
+    end
+  end
+
+  def test_options_sent_as_one_hash
+    text = report("user, opts", "user, opts, extra", calls: "ExportJob.perform_later(1, k: 1)", new_calls: "")
+    assert_includes text, "let perform accept `extra` with a default value"
+    refute_match(/`opts`|`k`/, text)
+
+    text = report("user, format: nil", "user", calls: "ExportJob.perform_later(1, format: 2)", new_calls: "")
+    assert_includes text, "give `format` a default value, and keep sending it"
+  end
+
+  def test_arguments_that_move_get_a_new_job_class
+    [report("user", "account, user", calls: "ExportJob.perform_later(1)"),
+     report("user, format", "format", calls: "ExportJob.perform_later(1, 2)")].each do |text|
+      assert_includes text, "same order"
+      refute_includes text, "a default value"
+    end
+  end
+
+  def test_the_new_job_class_is_not_queued_until_every_server_has_it
+    text = report("a, b", "b, a", calls: "ExportJob.perform_later(1, 2)")
+    assert_operator text.index("Don't queue it yet"), :<, text.index("In the next deploy, queue the new job")
+  end
+
+  def test_shows_every_place_that_queues_the_job
+    text = report("user", "user, account", calls: "ExportJob.perform_later(1)\nExportJob.perform_later(2)\nExportJob.perform_later(3); ExportJob.perform_later(4)")
+    assert_equal ["app/models/user.rb:3", "app/models/user.rb:4", "app/models/user.rb:5"], text.scan(/queued at (\S+)/).flatten
+  end
+
+  def test_an_argument_that_cannot_have_a_default
+    text = report("*rest, user", "*rest, user, account", calls: "ExportJob.perform_later(1)")
+    assert_includes text, "add a new job class"
+    refute_includes text, "a default value"
   end
 end

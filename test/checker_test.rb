@@ -10,7 +10,7 @@ class CheckerTest < Minitest::Test
     assert_equal "ExportJob", finding.job
     assert_equal [:queue], finding.problems.map(&:where)
     assert_equal "ArgumentError: wrong number of arguments (given 1, expected 2)", finding.problems.first.error
-    assert_equal "app/models/user.rb:3", "#{finding.problems.first.call.path}:#{finding.problems.first.call.line}"
+    assert_equal "app/models/user.rb:3", "#{finding.problems.first.calls.first.path}:#{finding.problems.first.calls.first.line}"
   end
 
   def test_removing_an_argument
@@ -104,13 +104,13 @@ class CheckerTest < Minitest::Test
   def test_ways_to_queue_a_job
     ["ExportJob.set(wait: 1.week).perform_later(1)", "::ExportJob.perform_later(1)", "ActiveJob.perform_all_later(ExportJob.new(1))",
      "ExportJob.new(1).enqueue", "ids.map { |id| ExportJob.perform_later(id) }"].each do |call|
-      assert check("user", "user, account", calls: call).first.problems.first.call, call
+      assert_equal 1, check("user", "user, account", calls: call).first.problems.first.calls.size, call
     end
   end
 
   def test_a_job_that_queues_itself
     app = ->(params) { codebase("class ExportJob < ApplicationJob\n def perform(#{params}) = self.class.set(wait: 5).perform_later(1)\nend") }
-    assert StrongJobs::Checker.new(app.("a"), app.("a, b")).findings.first.problems.first.call
+    assert_equal 1, StrongJobs::Checker.new(app.("a"), app.("a, b")).findings.first.problems.first.calls.size
   end
 
   def test_jobs_that_only_run_now_are_skipped
@@ -125,7 +125,7 @@ class CheckerTest < Minitest::Test
     end
     findings = StrongJobs::Checker.new(app.("a"), app.("a, b")).findings
     assert_equal ["BaseJob"], findings.map(&:job)
-    assert findings.first.problems.first.call
+    assert_equal 1, findings.first.problems.first.calls.size
   end
 
   def test_perform_from_a_module
@@ -149,5 +149,112 @@ class CheckerTest < Minitest::Test
     job = codebase("class ExportJob < ApplicationJob\n def perform(a); end\nend")
     assert_empty StrongJobs::Checker.new(job, codebase("")).findings
     assert_empty StrongJobs::Checker.new(codebase(""), job).findings
+  end
+
+  # Queued in ways that are easy to miss
+
+  def test_a_value_that_would_arrive_inside_a_hash
+    assert_equal [%i[queue hashed]], problems("user:", "user", calls: "ExportJob.perform_later(user: 1)", new_calls: "")
+    assert_empty problems("user:", "options", calls: "ExportJob.perform_later(user: 1)", new_calls: "")
+  end
+
+  def test_perform_now_does_not_hide_other_ways_to_queue
+    ["ExportJob.public_send(:perform_later, 1)", "ExportJob.method(:perform_later)", "'ExportJob'.constantize.perform_later(1)",
+     "ExportJob.send(name, 1)", "job = ExportJob.set(wait: 5)", "ExportJob.__send__('perform_later', 1)"].each do |call|
+      assert_equal [%i[queue missing_arguments]], problems("user", "user, account", calls: "ExportJob.perform_now(1); #{call}"), call
+    end
+  end
+
+  def test_public_send_is_read_like_a_normal_call
+    problem = check("user", "user, format = nil", calls: "ExportJob.public_send(:perform_later, 1)",
+                    new_calls: "ExportJob.public_send(:perform_later, 1, 2)").first.problems.first
+    assert_equal [:old_server, [:format]], [problem.where, problem.extra]
+    assert_empty problems("user", "user, account", calls: "ExportJob.public_send(:perform_now, 1)")
+  end
+
+  def test_a_job_that_was_only_run_now_and_is_now_queued
+    assert_equal [%i[old_server extra_arguments]],
+                 problems("user", "user, format = nil", calls: "ExportJob.perform_now(1)", new_calls: "ExportJob.perform_later(1, 2)")
+    assert_equal [%i[old_server extra_arguments]],
+                 problems("user", "user, account", calls: "ExportJob.perform_now(1)", new_calls: "ExportJob.perform_later(1, 2)")
+  end
+
+  # Arguments
+
+  def test_rest_arguments
+    assert_empty problems("user", "user, *rest", calls: "ExportJob.perform_later(1)")
+    assert_equal [%i[old_server extra_arguments]],
+                 problems("user", "user, *rest", calls: "ExportJob.perform_later(1)", new_calls: "ExportJob.perform_later(1, 2)")
+    assert_equal [%i[queue missing_arguments], %i[queue extra_arguments]], problems("*args", "user")
+    assert_equal [%i[queue extra_arguments]], problems("user, *rest", "user")
+    assert_empty problems("a, *rest, b", "a, b, *rest", calls: "ExportJob.perform_later(1, 2)")
+  end
+
+  def test_calls_that_never_worked_are_left_out
+    # The first call was already broken before this change, and the second is broken by itself in the new code.
+    assert_empty problems("user", "user, a = nil, b = nil", calls: "ExportJob.perform_later(1); ExportJob.perform_later")
+    assert_empty problems("user", "user, format = nil", calls: "ExportJob.perform_later(1)", new_calls: "ExportJob.perform_later(1, 2, 3)")
+    assert_equal ["ArgumentError: wrong number of arguments (given 1, expected 2)"],
+                 check("user", "user, account", calls: "ExportJob.perform_later(1); ExportJob.perform_later").first.problems.map(&:error)
+  end
+
+  def test_different_problems_are_all_kept_and_repeats_are_not
+    two = check("a, b = 1, c = 2", "a", calls: "ExportJob.perform_later(1, 2); ExportJob.perform_later(1, 2, 3); ExportJob.perform_later(4, 5)", new_calls: "")
+    assert_equal [[:b], %i[b c]], two.first.problems.map(&:extra)
+  end
+
+  # Where perform is defined
+
+  def test_class_methods_are_not_perform
+    ["class << self\n def perform(%s); end\n end", "def self.perform(%s); end"].each do |method|
+      app = ->(params) { codebase("class ExportJob < ApplicationJob\n def perform(a); end\n #{format(method, params)}\nend") }
+      assert_empty StrongJobs::Checker.new(app.("a"), app.("a, b")).findings, method
+    end
+  end
+
+  def test_methods_after_class_self_still_count
+    app = ->(params) { codebase("class ExportJob < ApplicationJob\n class << self\n def x; end\n end\n def perform(#{params}); end\nend") }
+    assert_equal 1, StrongJobs::Checker.new(app.("a"), app.("a, b")).findings.size
+  end
+
+  def test_a_prepended_perform_runs_first
+    app = ->(params) { codebase("module Wrap\n def perform(#{params}); end\nend\nclass ExportJob < ApplicationJob\n prepend Wrap\n def perform(*args); end\nend") }
+    assert_equal 1, StrongJobs::Checker.new(app.("a"), app.("a, b")).findings.size
+  end
+
+  def test_an_included_perform_does_not_replace_the_jobs_own
+    app = ->(params) { codebase("module Runs\n def perform(#{params}); end\nend\nclass ExportJob < ApplicationJob\n include Runs\n def perform(*args); end\nend") }
+    assert_empty StrongJobs::Checker.new(app.("a"), app.("a, b")).findings
+  end
+
+  def test_modules_and_classes_that_lead_back_to_themselves
+    app = ->(params) do
+      codebase("module A\n include B\nend\nmodule B\n include A\nend\nclass ExportJob < ApplicationJob\n include A\nend\n" \
+               "class LoopJob < LoopJob\n def perform(#{params}); end\nend")
+    end
+    assert_empty StrongJobs::Checker.new(app.("a"), app.("a, b")).findings
+  end
+
+  def test_a_parent_that_is_not_in_the_app
+    app = ->(params) { codebase("class ExportJob < SomeGem::BaseJob\n def perform(#{params}); end\nend\nclass Plain < SomeGem::Thing\n def perform(a); end\nend") }
+    checker = StrongJobs::Checker.new(app.("a"), app.("a, b"))
+    assert_empty checker.findings
+    assert_equal ["Skipped ExportJob: its parent class SomeGem::BaseJob isn't in this repo, so strong_jobs can't tell if it's an Active Job."], checker.warnings
+  end
+
+  def test_reordering_only_counts_for_values_that_are_sent
+    assert_empty problems("a, b = nil, c = nil", "a, c = nil, b = nil", calls: "ExportJob.perform_later(1)")
+    assert_equal [%i[queue reordered]], problems("a, b = nil, c = nil", "a, c = nil", calls: "ExportJob.perform_later(1, 2)", new_calls: "")
+    assert_equal [%i[queue reordered]], problems("a, b", "b, *rest", calls: "ExportJob.perform_later(1, 2)", new_calls: "")
+  end
+
+  def test_starting_to_send_a_list_it_cannot_read
+    assert_equal [%i[old_server extra_arguments]],
+                 problems("user", "user, *rest", calls: "ExportJob.perform_later(1)", new_calls: "ExportJob.perform_later(1, *more)")
+  end
+
+  def test_keywords_that_become_one_hash_are_not_called_extra
+    problem = check("user, format: nil", "user, options, extra", calls: "ExportJob.perform_later(1, format: 2)", new_calls: "").first.problems.first
+    assert_equal [[:extra], []], [problem.missing, problem.extra]
   end
 end
