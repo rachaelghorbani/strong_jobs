@@ -138,6 +138,13 @@ class CheckerTest < Minitest::Test
     assert_empty StrongJobs::Checker.new(app.("a"), app.("a, b")).findings
   end
 
+  def test_an_application_job_that_is_not_an_active_job
+    app = ->(parent, params) { codebase("class ApplicationJob#{parent}\nend\nclass ExportJob < ApplicationJob\n def perform(#{params}); end\nend") }
+    assert_empty StrongJobs::Checker.new(app.("", "event"), app.("", "a, b")).findings
+    assert_empty StrongJobs::Checker.new(app.("", "event"), app.(" < ActiveJob::Base", "a, b")).findings
+    assert_equal 1, StrongJobs::Checker.new(app.(" < ActiveJob::Base", "event"), app.(" < ActiveJob::Base", "a, b")).findings.size
+  end
+
   def test_new_and_deleted_jobs_are_ignored
     job = codebase("class ExportJob < ApplicationJob\n def perform(a); end\nend")
     assert_empty StrongJobs::Checker.new(job, codebase("")).findings

@@ -1,8 +1,6 @@
 module StrongJobs
   # Every class, method and call in one version of the app.
   class Codebase
-    JOB_ROOTS = %w[ActiveJob::Base ApplicationJob].freeze
-
     def initialize(files)
       @files = files
       @definitions = files.flat_map(&:definitions).group_by(&:name)
@@ -53,8 +51,10 @@ module StrongJobs
     end
 
     def job?(name, seen = [])
-      return true if JOB_ROOTS.include?(name)
+      return true if name == "ActiveJob::Base"
       return false if name.nil? || seen.include?(name)
+      # Some apps have an ApplicationJob that isn't an Active Job, so only assume it is if we can't see it.
+      return true if name == "ApplicationJob" && !@definitions.key?(name)
       job?(parent_of(name), seen + [name])
     end
 
