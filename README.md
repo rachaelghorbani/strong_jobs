@@ -51,16 +51,17 @@ A server that hasn't updated yet picks up the new job and fails. The safe way is
 
 ## Setup
 
-It isn't on RubyGems yet. Add it from a local copy:
-
-```ruby
-gem "strong_jobs", path: "../strong_jobs", require: false
-```
-
-Then run it from your app:
+It isn't on RubyGems yet, so install it from a local copy:
 
 ```bash
-bundle exec strong_jobs check
+cd strong_jobs
+bundle exec rake install:local
+```
+
+Then run it from your app. You don't need to add it to your Gemfile.
+
+```bash
+strong_jobs check
 ```
 
 It needs Ruby 3.2 or newer and git. It reads your code without running it, so it doesn't need Rails to start, a database or any configuration.
