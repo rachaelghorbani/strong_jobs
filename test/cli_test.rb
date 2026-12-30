@@ -85,6 +85,19 @@ class CLITest < Minitest::Test
     Dir.mktmpdir { |empty| assert_equal 2, StrongJobs::CLI.new(["check"], directory: empty, out: StringIO.new, err: StringIO.new).run }
   end
 
+  def test_folders_inside_app_are_not_skipped
+    %w[features test vendor spec].each do |folder|
+      write "app/jobs/#{folder}/sync_#{folder}_job.rb", "class Sync#{folder.capitalize}Job < ApplicationJob\n  def perform(user)\n  end\nend\n"
+    end
+    write "spec/dummy/app/jobs/dummy_job.rb", "class DummyJob < ApplicationJob\n  def perform(user)\n  end\nend\n"
+    commit
+    git "branch", "-f", "main"
+    Dir.glob("{app,spec}/**/*_job.rb", base: @dir).each { |path| write path, File.read(File.join(@dir, path)).sub("(user)", "(user, account)") }
+    out = run_cli("check")[1]
+    %w[Features Test Vendor Spec].each { |name| assert_includes out, "Sync#{name}Job" }
+    refute_includes out, "DummyJob"
+  end
+
   private
 
   def run_cli(*arguments)

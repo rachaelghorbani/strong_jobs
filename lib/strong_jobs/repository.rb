@@ -3,7 +3,8 @@ require "open3"
 module StrongJobs
   # Reads two versions of the app from git. It never checks anything out or changes files.
   class Repository
-    SKIPPED = %r{(\A|/)(spec|test|features|vendor|node_modules|tmp)/|(\A|/)db/(migrate|seeds)}
+    # Folders we don't read, unless they're inside app, like app/jobs/features.
+    SKIPPED = %r{\A(?:(?!app/)[^/]+/)*(?:spec|test|features|vendor|node_modules|tmp)/|(\A|/)db/(migrate|seeds)}
     DEFAULT_BASES = %w[origin/main origin/master main master].freeze
 
     attr_reader :base
