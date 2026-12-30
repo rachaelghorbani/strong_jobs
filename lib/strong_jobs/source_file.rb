@@ -31,6 +31,11 @@ module StrongJobs
       @receivers = {}.compare_by_identity
 
       result = Prism.parse(source)
+      # A file can say it's in another encoding. Mixing those with UTF-8 crashes, so turn it into UTF-8 first.
+      if result.encoding != Encoding::UTF_8
+        source = source.dup.force_encoding(result.encoding).encode("UTF-8", invalid: :replace, undef: :replace)
+        result = Prism.parse(source, encoding: false)
+      end
       @errors = result.errors.map(&:message)
       @error_lines = result.errors.map { |e| e.location.start_line }
       result.value.accept(self)

@@ -316,6 +316,19 @@ class CLITest < Minitest::Test
     assert_equal [0, ""], run_cli("check", "--base", "HEAD", "--head", "HEAD").values_at(0, 2)
   end
 
+  def test_a_file_that_is_not_utf8
+    source = ->(params) { "# encoding: ISO-8859-1\nclass ExportJob < ApplicationJob\n  def perform(#{params})\n  end\nend\n".encode("ISO-8859-1") }
+    write "app/jobs/export_job.rb", source.("user, name = 'é'")
+    write "app/jobs/other_job.rb", "class OtherJob < ApplicationJob\n  def perform(user, name = 'é')\n  end\nend\n"
+    commit_to_main
+    write "app/jobs/export_job.rb", source.("user, name = 'é', é:")
+    write "app/jobs/other_job.rb", "class OtherJob < ApplicationJob\n  def perform(user, name = 'é', size:)\n  end\nend\n"
+    code, out, err = run_cli("check")
+    assert_equal [1, ""], [code, err]
+    assert_includes out, "+ perform(user, name = 'é', é:)"
+    assert_includes out, "accept `é` with"
+  end
+
   # Finding where to compare from
 
   def test_which_branch_it_compares_with
