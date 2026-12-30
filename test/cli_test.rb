@@ -239,12 +239,41 @@ class CLITest < Minitest::Test
     refute_includes out, "DummyJob"
   end
 
-  def test_jobs_queued_by_a_migration
-    write "db/migrate/1_backfill.rb", "ExportJob.perform_later(1, 2)\n"
+  def test_jobs_queued_by_a_migration_this_branch_adds
+    ["db/migrate/1_backfill.rb", "db/post_migrate/1_backfill.rb"].each do |path|
+      write path, "ExportJob.perform_later(1, 2)\n"
+      change_job "user, format = nil"
+      code, out, = run_cli("check")
+      assert_equal 1, code
+      assert_includes out, "queued at #{path}:1"
+      FileUtils.rm File.join(@dir, path)
+    end
+  end
+
+  def test_old_migrations_do_not_count
     change_job "user, format = nil"
-    code, out, = run_cli("check")
-    assert_equal 1, code
-    assert_includes out, "queued at db/migrate/1_backfill.rb:1"
+    %w[migrate post_migrate].each { |folder| write "db/#{folder}/1_backfill.rb", "ExportJob.perform_later(1, 2)\n" }
+    commit_to_main
+    change_job "user"
+    write "app/models/user.rb", "ExportJob.perform_later(1)\n"
+    assert_equal 0, run_cli("check").first
+
+    write "db/migrate/1_backfill.rb", "# Edited later\nExportJob.perform_later(1, 2)\n"
+    change_job "user, format = nil, size = nil"
+    write "db/migrate/1_backfill.rb", "ExportJob.perform_later(1, 2, 3)\n"
+    assert_equal 0, run_cli("check").first
+    commit
+    assert_equal 0, run_cli("check", "--head", "HEAD").first
+  end
+
+  def test_only_cucumber_folders_named_features_are_skipped
+    job = ->(name, params) { "class #{name}Job < ApplicationJob\n  def perform(#{params})\n  end\nend\n" }
+    paths = { "lib/features/a_job.rb" => "A", "packs/features/app/jobs/b_job.rb" => "B", "features/c_job.rb" => "C",
+              "features/support/d_job.rb" => "D", "packs/x/features/step_definitions/e_job.rb" => "E" }
+    paths.each { |path, name| write path, job.(name, "user") }
+    commit_to_main
+    paths.each { |path, name| write path, job.(name, "user, account") }
+    assert_equal %w[AJob BJob CJob], run_cli("check")[1].scan(/^(\w+)  /).flatten.sort
   end
 
   # Finding where to compare from

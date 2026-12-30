@@ -84,7 +84,7 @@ It finds each job whose `perform` arguments changed, then looks at the code that
 - **Old servers:** would the old `perform` accept what the new code sends? Accepting a new argument is fine until something sends it. If a call starts using `**options`, it can't tell what's inside, so it says "may break".
 - **Wrong values:** some changes don't raise an error, but give `perform` the wrong values. It warns if two arguments swap places, or if a keyword would arrive inside a hash, as when `perform(user:)` becomes `perform(user)`.
 
-It also reads `config/recurring.yml` (Solid Queue) and `config/schedule.yml` (sidekiq-cron), and jobs queued from migrations. If a repo has several Rails apps, each one is checked by itself, together with any code outside the apps.
+It also reads `config/recurring.yml` (Solid Queue) and `config/schedule.yml` (sidekiq-cron), and jobs queued from migrations your branch adds. If a repo has several Rails apps, each one is checked by itself, together with any code outside the apps.
 
 ## Tried on real apps
 
@@ -104,6 +104,7 @@ This shows the changes were risky, not that they caused failures. That depends o
 - What's sent through a variable, like `job_class.perform_later(user)` or a saved `job = ExportJob.set(wait: 1.hour)`. If it can see the class or its name being passed around, it falls back to what the old `perform` accepted for jobs in the queue. New arguments sent this way are missed.
 - Jobs whose parent class comes from a gem, since it can't tell if they're Active Jobs. It prints a warning when their arguments change. An `ApplicationJob` it can't find is assumed to be one.
 - Job names built from pieces, like `"#{type}Job".constantize`
+- Jobs queued by migrations that are already on main. Most ran long ago, but a big backfill from yesterday could still have jobs waiting.
 - `command:` tasks in `config/recurring.yml`, and schedules kept in other files
 - Jobs queued before the version you're comparing with, such as ones scheduled weeks ago
 - Classes that use Sidekiq directly, without Active Job

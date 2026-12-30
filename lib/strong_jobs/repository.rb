@@ -3,8 +3,9 @@ require "open3"
 module StrongJobs
   # Reads two versions of the app from git. It never checks anything out or changes files.
   class Repository
-    # Folders we don't read, unless they're inside app, like app/jobs/features.
-    SKIPPED = %r{\A(?:(?!app/)[^/]+/)*(?:spec|test|features|vendor|node_modules|tmp)/|(\A|/)db/seeds}
+    # Folders we don't read, unless they're inside app, like app/jobs/test. The two in features are Cucumber's.
+    SKIPPED = %r{\A(?:(?!app/)[^/]+/)*(?:spec|test|features/(?:step_definitions|support)|vendor|node_modules|tmp)/|(\A|/)db/seeds}
+    MIGRATION = %r{(\A|/)db/(\w+_)?migrate/}
     SCHEDULE = %r{(\A|/)config/(recurring|schedule)\.ya?ml\z}
     APP = %r{(\A|/)\Kconfig/application\.rb\z}
     DEFAULT_BASES = %w[origin/main origin/master main master].freeze
@@ -33,9 +34,17 @@ module StrongJobs
 
     private
 
-    def before = @before ||= parse(contents(tree(@base)))
+    # Migrations only run once, so most jobs that old ones queued ran long ago. Only new ones count.
+    def before = @before ||= parse(contents(old_tree.reject { |path, _| path.match?(MIGRATION) }))
 
-    def after = @after ||= before.except(*changes.keys).merge(parse(changes.compact, changed: true))
+    def after
+      @after ||= begin
+        current = changes.reject { |path, _| path.match?(MIGRATION) && old_tree.key?(path) }
+        before.except(*current.keys).merge(parse(current.compact, changed: true))
+      end
+    end
+
+    def old_tree = @old_tree ||= tree(@base)
 
     def roots(files) = files.keys.grep(APP).map { |path| path.sub(APP, "") }
 
@@ -72,8 +81,8 @@ module StrongJobs
     # Path => new contents, or nil if the file was deleted.
     def changes
       @changes ||= if @head
-        old, new = tree(@base), tree(@head)
-        (old.keys - new.keys).to_h { |path| [path, nil] }.merge(contents(new.reject { |path, sha| old[path] == sha }))
+        new = tree(@head)
+        (old_tree.keys - new.keys).to_h { |path| [path, nil] }.merge(contents(new.reject { |path, sha| old_tree[path] == sha }))
       else
         paths = git("diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", @base).split("\0") |
           git("ls-files", "--others", "--exclude-standard", "-z").split("\0")
