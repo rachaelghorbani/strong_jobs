@@ -1,0 +1,5 @@
+#!/usr/bin/env ruby
+
+require "strong_jobs"
+
+exit StrongJobs::CLI.new(ARGV).run
