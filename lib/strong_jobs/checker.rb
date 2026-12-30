@@ -1,5 +1,5 @@
 module StrongJobs
-  # One thing that would go wrong.
+  # One thing that would go wrong. `where` is :queue (old job, new code) or :old_server (new job, old code).
   Problem = Data.define(:where, :kind, :missing, :extra, :error, :call)
 
   Finding = Data.define(:job, :before, :after, :problems)
@@ -15,7 +15,8 @@ module StrongJobs
       changed_jobs.filter_map do |(old, new), jobs|
         next if jobs.all? { |job| @before.only_runs_now?(job) && @after.only_runs_now?(job) }
 
-        problems = queue_problems(jobs, old.signature, new.signature)
+        problems = queue_problems(jobs, old.signature, new.signature) +
+          old_server_problems(jobs, old.signature, new.signature)
         next if problems.empty?
 
         Finding.new(job: jobs.include?(new.owner) ? new.owner : jobs.first, before: old, after: new,
@@ -43,6 +44,21 @@ module StrongJobs
       if known.empty? || calls.any? { |c| c.arguments.dynamic } || jobs.any? { |job| @before.passed_around?(job) }
         limit = new.positional.size + 1
         problems += old.possible_arguments(limit).filter_map { |a| problem(:queue, new, old, a, nil) }
+      end
+      problems
+    end
+
+    # Jobs queued by the new code, run by a server that hasn't been updated yet.
+    # Accepting a new argument is safe until something sends it, so this only looks at calls.
+    def old_server_problems(jobs, old, new)
+      unclear, known = jobs.flat_map { |job| @after.queued_calls(job) }.partition { |c| c.arguments.dynamic }
+      problems = known.reject { |c| new.problem_with(c.arguments) }
+                      .filter_map { |c| problem(:old_server, old, new, c.arguments, c) }
+
+      # A call that has just started using *args or **options may be sending the new arguments.
+      if unclear.any? && jobs.none? { |job| @before.queued_calls(job).any? { |c| c.arguments.dynamic } }
+        problems += new.possible_arguments(old.positional.size + 1)
+                       .filter_map { |a| problem(:old_server, old, new, a, unclear.first) }
       end
       problems
     end

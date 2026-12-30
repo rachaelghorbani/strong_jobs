@@ -52,6 +52,52 @@ class CheckerTest < Minitest::Test
                  problems("user, format = nil", "user", calls: "ExportJob.perform_later(1); run(ExportJob)")
   end
 
+  # Servers still running the old code
+
+  def test_sending_a_new_optional_argument_in_the_same_deploy
+    assert_equal [%i[old_server extra_arguments]],
+                 problems("user", "user, format = nil", calls: "ExportJob.perform_later(1)", new_calls: "ExportJob.perform_later(1, 2)")
+  end
+
+  def test_sending_a_new_optional_keyword_in_the_same_deploy
+    assert_equal [%i[old_server unknown_keywords]],
+                 problems("id:", "id:, format: nil", calls: "ExportJob.perform_later(id: 1)", new_calls: "ExportJob.perform_later(id: 1, format: 2)")
+  end
+
+  def test_first_deploy_accepting_an_argument_is_safe
+    assert_empty problems("user", "user, format = nil", calls: "ExportJob.perform_later(1)")
+  end
+
+  def test_second_deploy_sending_it_is_safe
+    assert_empty problems("user, format = nil", "user, format = nil", calls: "ExportJob.perform_later(1)", new_calls: "ExportJob.perform_later(1, 2)")
+  end
+
+  def test_no_longer_sending_a_required_argument
+    assert_equal [%i[old_server missing_arguments]],
+                 problems("user, format", "user, format = nil", calls: "ExportJob.perform_later(1, 2)", new_calls: "ExportJob.perform_later(1)")
+  end
+
+  def test_starting_to_send_options_it_cannot_read
+    findings = check("user", "user, format: nil", calls: "ExportJob.perform_later(1)", new_calls: "ExportJob.perform_later(1, **options)")
+    assert_equal [%i[old_server extra_arguments]], findings.first.problems.map { |p| [p.where, p.kind] }
+  end
+
+  def test_options_it_could_never_read_are_not_blamed_on_this_change
+    assert_empty problems("user, **options", "user, format: nil, **options", calls: "ExportJob.perform_later(1, **options)")
+  end
+
+  def test_both_problems_at_once
+    assert_equal [%i[queue missing_arguments], %i[old_server extra_arguments]],
+                 problems("user", "user, account", calls: "ExportJob.perform_later(1)", new_calls: "ExportJob.perform_later(1, 2)")
+  end
+
+  def test_names_every_argument_to_add_or_remove
+    problem = check("a:, b:", "c: nil, a: nil, b: nil", calls: "ExportJob.perform_later(a: 1, b: 2)", new_calls: "ExportJob.perform_later(c: 1)").first.problems.first
+    assert_equal [%i[a b], %i[c]], [problem.missing, problem.extra]
+    problem = check("user", "user, format: nil", calls: "ExportJob.perform_later(1)", new_calls: "ExportJob.perform_later(1, format: 2)").first.problems.first
+    assert_equal [[], %i[format]], [problem.missing, problem.extra]
+  end
+
   # Ways to queue a job
 
   def test_ways_to_queue_a_job
