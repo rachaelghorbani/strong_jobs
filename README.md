@@ -116,7 +116,7 @@ bundle install
 bundle exec rake
 ```
 
-One test runs 220 combinations of arguments through Active Job itself, and checks that strong_jobs predicts the same result and the same error message.
+One test runs 220 combinations of arguments through Active Job itself, and checks that strong_jobs predicts the same result and the same error message. On Ruby older than 3.4, it skips 3 of them, because Ruby itself behaves differently there.
 
 ## License
 

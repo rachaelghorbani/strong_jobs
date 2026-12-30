@@ -13,6 +13,9 @@ class SignatureTest < Minitest::Test
 
   def test_matches_what_active_job_does
     PARAMS.product(CALLS).each do |params, call|
+      # Before Ruby 3.4, `...` could turn keywords into a hash for the argument before it.
+      next if RUBY_VERSION < "3.4" && params == "a, ..." && call.match?(/\A[kj]:/)
+
       signature = StrongJobs::Signature.from(Prism.parse("def perform(#{params}); end").value.statements.body.first)
       arguments = StrongJobs::Arguments.from(Prism.parse("x(#{call})").value.statements.body.first.arguments&.arguments || [])
       expected = error_from_active_job(params, call)
