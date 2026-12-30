@@ -72,7 +72,9 @@ It needs Ruby 3.2 or newer and git. It reads your code without running it, so it
 | `--head REF` | Check a commit instead of your files as they are now |
 | `--ignore JOB` | Skip a job you know is safe. Can be used more than once. |
 
-It exits with 0 if nothing is unsafe, 1 if something is, and 2 if it couldn't run. In CI, fetch the full git history so it can find where your branch started.
+It exits with 0 if nothing is unsafe, 1 if something is, and 2 if it couldn't run. Warnings, such as a file it had to skip, don't change the exit code.
+
+In CI, fetch the full git history so it can find where your branch started. In GitHub Actions, that's `fetch-depth: 0` on `actions/checkout`.
 
 ## How it decides
 
@@ -80,11 +82,13 @@ It finds each job whose `perform` arguments changed, then looks at the code that
 
 - **Jobs in the queue:** would the new `perform` accept what the old code was sending? If it can't see every call, as with `perform_later(*args)`, it uses what the old `perform` accepted and says "may break".
 - **Old servers:** would the old `perform` accept what the new code sends? Accepting a new argument is fine until something sends it. If a call starts using `**options`, it can't tell what's inside, so it says "may break".
-- **Order:** if two arguments swap places, nothing raises an error, but the values land in the wrong ones. It warns about that too.
+- **Wrong values:** some changes don't raise an error, but give `perform` the wrong values. It warns if two arguments swap places, or if a keyword would arrive inside a hash, as when `perform(user:)` becomes `perform(user)`.
+
+It also reads `config/recurring.yml` (Solid Queue) and `config/schedule.yml` (sidekiq-cron), and jobs queued from migrations. If a repo has several Rails apps, each one is checked by itself, together with any code outside the apps.
 
 ## Tried on real apps
 
-It was run on 429 past commits that touched jobs or mailers in Chatwoot, Fizzy and Sure. It flagged 18 jobs in 16 commits.
+It was run on 429 past commits that touched jobs or mailers in Chatwoot, Fizzy and Sure. It flagged 18 jobs in 16 commits. [Here's the full list](docs/real_commits.md), and how to run it again.
 
 - In all 18, the new code queued the job in a way the old `perform` wouldn't accept. In 15 of them the new argument was optional, which is easy to miss in review.
 - 3 could also have broken jobs already in the queue.
@@ -95,8 +99,12 @@ This shows the changes were risky, not that they caused failures. That depends o
 ## What it doesn't catch
 
 - Deleted or renamed job classes, and mailers
+- An argument replaced by a different one in the same place. `perform(user_id)` becoming `perform(account_id)` looks the same as a rename, so it passes, even though old jobs would use a user's id as an account's.
 - Arguments that keep their name but change type, or a hash whose keys change
-- Calls through a variable, like `job_class.perform_later(user)`, unless the class is also named somewhere it can see
+- What's sent through a variable, like `job_class.perform_later(user)` or a saved `job = ExportJob.set(wait: 1.hour)`. If it can see the class or its name being passed around, it falls back to what the old `perform` accepted for jobs in the queue. New arguments sent this way are missed.
+- Jobs whose parent class comes from a gem, since it can't tell if they're Active Jobs. It prints a warning when their arguments change. An `ApplicationJob` it can't find is assumed to be one.
+- Job names built from pieces, like `"#{type}Job".constantize`
+- `command:` tasks in `config/recurring.yml`, and schedules kept in other files
 - Jobs queued before the version you're comparing with, such as ones scheduled weeks ago
 - Classes that use Sidekiq directly, without Active Job
 
