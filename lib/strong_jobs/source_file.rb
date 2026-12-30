@@ -1,7 +1,8 @@
 require "prism"
 
 module StrongJobs
-  Method = Data.define(:name, :signature, :owner, :path, :line)
+  # A method that jobs can run, and where it's written.
+  MethodDefinition = Data.define(:name, :signature, :owner, :path, :line)
 
   # A class or module as one file defines it. Ruby lets several files add to the same class.
   Definition = Data.define(:name, :superclass, :prepends, :includes, :methods, :nesting)
@@ -51,8 +52,9 @@ module StrongJobs
 
     def visit_def_node(node)
       if @current && !@singleton && node.receiver.nil?
-        @current.methods[node.name] = Method.new(name: node.name, signature: Signature.from(node),
-                                                 owner: @current.name, path: @path, line: node.location.start_line)
+        @current.methods[node.name] = MethodDefinition.new(
+          name: node.name, signature: Signature.from(node), owner: @current.name, path: @path, line: node.location.start_line
+        )
       end
       super
     end

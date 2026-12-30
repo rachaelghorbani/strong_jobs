@@ -138,6 +138,12 @@ class CLITest < Minitest::Test
     end
   end
 
+  def test_a_template_this_branch_did_not_change_is_not_mentioned
+    write "lib/generators/x/files/j.rb", "class <%= name %>Job\nend\n"
+    commit_to_main
+    assert_empty run_cli("check")[2]
+  end
+
   def test_a_generator_template_is_skipped
     write "lib/generators/job/templates/job.rb", "class <%= class_name %>Job < ApplicationJob\nend\n"
     change_job "user, account"

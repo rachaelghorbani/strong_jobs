@@ -1,86 +1,36 @@
 require "open3"
 
 module StrongJobs
-  # Reads two versions of the app from git. It never checks anything out or changes files.
+  # Reads two versions of the repo from git, as text. It never checks anything out or changes files.
   class Repository
     # Folders we don't read, unless they're inside app, like app/jobs/test. The two in features are Cucumber's.
     SKIPPED = %r{\A(?:(?!app/)[^/]+/)*(?:spec|test|features/(?:step_definitions|support)|vendor|node_modules|tmp)/|(\A|/)db/seeds}
     MIGRATION = %r{(\A|/)db/(\w+_)?migrate/}
     SCHEDULE = %r{(\A|/)config/(recurring|schedule)\.ya?ml\z}
-    APP = %r{(\A|/)\Kconfig/application\.rb\z}
     DEFAULT_BASES = %w[origin/main origin/master main master].freeze
-
-    attr_reader :warnings
 
     # head is a commit, or nil for the files as they are on disk right now.
     def initialize(directory, base: nil, head: nil)
       @directory = directory
       @directory = git("rev-parse", "--show-toplevel").chomp
-      @warnings = []
       @head = commit(head) if head
       # Compare with where the branch started, so newer work on main isn't blamed on it.
       @base = branch_point(base ? commit(base) : default_base)
     end
 
-    # The old and new version of each app in the repo. Most repos have just one.
-    def apps
-      old_roots, new_roots = roots(before), roots(after)
-      pairs = (old_roots & new_roots).map { |root| [root, root] }
-      gone, added = old_roots - new_roots, new_roots - old_roots
-      pairs << [gone.first, added.first] if gone.one? && added.one?
-      pairs = [[nil, nil]] if pairs.empty?
-      pairs.map { |old, new| [app(before, old, old_roots), app(after, new, new_roots)] }
-    end
+    # Path => contents, for the version the branch started from.
+    # Migrations only run once, so most jobs that old ones queued ran long ago. Only new ones count.
+    def before = contents(old_tree.reject { |path, _| path.match?(MIGRATION) })
+
+    # Path => new contents, or nil if the file was deleted.
+    def changes = all_changes.reject { |path, _| path.match?(MIGRATION) && old_tree.key?(path) }
 
     private
 
-    # Migrations only run once, so most jobs that old ones queued ran long ago. Only new ones count.
-    def before = @before ||= parse(contents(old_tree.reject { |path, _| path.match?(MIGRATION) }))
-
-    def after
-      @after ||= begin
-        current = changes.reject { |path, _| path.match?(MIGRATION) && old_tree.key?(path) }
-        before.except(*current.keys).merge(parse(current.compact, changed: true))
-      end
-    end
-
     def old_tree = @old_tree ||= tree(@base)
 
-    def roots(files) = files.keys.grep(APP).map { |path| path.sub(APP, "") }
-
-    # The files in one app, plus any that aren't in an app, since those may be shared.
-    def app(files, root, roots)
-      Codebase.new(files.filter_map do |path, file|
-        home = roots.select { |r| path.start_with?(r) }.max_by(&:size)
-        file if root.nil? || home.nil? || home == root
-      end)
-    end
-
-    def parse(sources, changed: false)
-      sources.filter_map do |path, source|
-        next [path, ScheduleFile.new(path, source)].tap { |_, file| skip(path, file.errors.first) if file.errors.any? } if path.match?(SCHEDULE)
-
-        file = SourceFile.new(path, source)
-        if template?(file, source)
-          skip(path, "it looks like a template") if changed
-          next
-        end
-        raise Error, "#{path} has a syntax error: #{file.errors.first}" if changed && file.errors.any?
-        [path, file]
-      end.to_h
-    end
-
-    # Ruby can't read ERB tags, so a template has a syntax error on a line with a tag.
-    def template?(file, source)
-      lines = source.lines
-      file.error_lines.any? { |number| lines[number - 1]&.include?("<%") }
-    end
-
-    def skip(path, reason) = @warnings |= ["Skipped #{path}: #{reason}"]
-
-    # Path => new contents, or nil if the file was deleted.
-    def changes
-      @changes ||= if @head
+    def all_changes
+      if @head
         new = tree(@head)
         (old_tree.keys - new.keys).to_h { |path| [path, nil] }.merge(contents(new.reject { |path, sha| old_tree[path] == sha }))
       else

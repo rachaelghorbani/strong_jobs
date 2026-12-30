@@ -17,11 +17,11 @@ module StrongJobs
       return 0 if @done
       raise Error, parser.help unless @arguments == ["check"]
 
-      repository = Repository.new(@directory, **@options)
-      checkers = repository.apps.map { |before, after| Checker.new(before, after) }
+      apps = Apps.new(Repository.new(@directory, **@options))
+      checkers = apps.pairs.map { |before, after| Checker.new(before, after) }
       ignored, findings = Checker.merge(checkers.flat_map(&:findings)).partition { |f| @ignored.include?(f.job) }
 
-      warnings = repository.warnings | checkers.flat_map(&:warnings)
+      warnings = apps.warnings | checkers.flat_map(&:warnings)
       unused = @ignored - ignored.map(&:job)
       warnings += unused.map { |job| "--ignore #{job} didn't match any unsafe change" }
       warnings.each { |warning| @err.puts "Warning: #{warning}" }
