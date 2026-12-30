@@ -81,7 +81,8 @@ In CI, fetch the full git history so it can find where your branch started. In G
 It finds each job whose `perform` arguments changed, then looks at the code that queues it.
 
 - **Jobs in the queue:** would the new `perform` accept what the old code was sending? If it can't see every call, as with `perform_later(*args)`, it uses what the old `perform` accepted and says "may break".
-- **Old servers:** would the old `perform` accept what the new code sends? Accepting a new argument is fine until something sends it. If a call starts using `**options`, it can't tell what's inside, so it says "may break".
+- **Old servers:** would the old `perform` accept what the new code sends? Accepting a new argument is fine until something sends it. If a call only just started using `**options`, it can't tell what's inside, so it says "may break".
+- **Retries:** `perform_now` skips the queue, unless the job uses `retry_on` or `retry_job`. Then a run that fails goes in the queue, so those calls count too.
 - **Wrong values:** some changes don't raise an error, but give `perform` the wrong values. It warns if two arguments swap places, or if a keyword would arrive inside a hash, as when `perform(user:)` becomes `perform(user)`.
 
 It also reads `config/recurring.yml` (Solid Queue) and `config/schedule.yml` (sidekiq-cron), and jobs queued from migrations your branch adds. If a repo has several Rails apps, each one is checked by itself, together with any code outside the apps.
@@ -103,6 +104,11 @@ This shows the changes were risky, not that they caused failures. That depends o
 - Arguments that keep their name but change type, or a hash whose keys change
 - What's sent through a variable, like `job_class.perform_later(user)` or a saved `job = ExportJob.set(wait: 1.hour)`. If it can see the class or its name being passed around, it falls back to what the old `perform` accepted for jobs in the queue. New arguments sent this way are missed.
 - Jobs whose parent class comes from a gem, since it can't tell if they're Active Jobs. It prints a warning when their arguments change. An `ApplicationJob` it can't find is assumed to be one.
+- Changes to the real `perform` when a prepended module has its own `perform` that calls `super`
+- Jobs queued from a helper method in a parent class or concern
+- Jobs queued from views (`.erb`, `.jbuilder`)
+- Jobs made with `Class.new(ApplicationJob)`
+- `job = ExportJob.new(1); job.perform_now` is treated as queued, so it can warn when it shouldn't
 - Job names built from pieces, like `"#{type}Job".constantize`
 - Jobs queued by migrations that are already on main. Most ran long ago, but a big backfill from yesterday could still have jobs waiting.
 - `command:` tasks in `config/recurring.yml`, and schedules kept in other files
@@ -116,7 +122,7 @@ bundle install
 bundle exec rake
 ```
 
-One test runs 220 combinations of arguments through Active Job itself, and checks that strong_jobs predicts the same result and the same error message. On Ruby older than 3.4, it skips 3 of them, because Ruby itself behaves differently there.
+One test runs 220 combinations of arguments through Active Job itself, and checks that strong_jobs predicts the same result and the same error message. On Ruby older than 3.4, it skips 3 of them, because Ruby itself behaves differently there. Three more tests do the same for calls that use `*` and `**`, for old jobs on new code and new jobs on old code.
 
 ## License
 

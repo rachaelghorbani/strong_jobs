@@ -1,21 +1,20 @@
 module StrongJobs
   # The arguments one call passes: how many positional ones, and which keywords.
-  # A call is dynamic when the code alone can't tell us, as in perform_later(*args).
+  # A call is dynamic when the code alone can't tell us, as in perform_later(*args). Then these are only the ones we can see.
+  # A nil keyword is one that could have any name, as in **options.
   Arguments = Data.define(:count, :keywords, :dynamic) do
     def self.from(nodes)
       keywords = []
-      dynamic = false
-
       if nodes.last.is_a?(Prism::KeywordHashNode)
         *nodes, hash = nodes
         hash.elements.each do |element|
           key = element.key if element.is_a?(Prism::AssocNode)
-          key.is_a?(Prism::SymbolNode) ? keywords << key.unescaped.scrub.to_sym : dynamic = true
+          keywords << (key.unescaped.scrub.to_sym if key.is_a?(Prism::SymbolNode))
         end
       end
-      dynamic ||= nodes.any? { |n| n.is_a?(Prism::SplatNode) || n.is_a?(Prism::ForwardingArgumentsNode) }
+      unclear, clear = nodes.partition { |n| n.is_a?(Prism::SplatNode) || n.is_a?(Prism::ForwardingArgumentsNode) }
 
-      new(count: nodes.size, keywords:, dynamic:)
+      new(count: clear.size, keywords:, dynamic: unclear.any? || keywords.include?(nil))
     end
   end
 
@@ -65,8 +64,10 @@ module StrongJobs
         [:extra_arguments, count_error(count)]
       elsif missing.any?
         [:missing_keywords, "ArgumentError: missing keyword#{"s" if missing.size > 1}: #{list(missing)}"]
-      elsif unknown.any?
-        [:unknown_keywords, "ArgumentError: unknown keyword#{"s" if unknown.size > 1}: #{list(unknown)}"]
+      elsif !unknown.empty?
+        # The name can't be known if it was sent with **.
+        named = unknown.compact
+        [:unknown_keywords, "ArgumentError: unknown keyword#{"s" if unknown.size > 1 || named.empty?}#{": #{list(named)}" if named.any?}"]
       end
     end
 
@@ -88,12 +89,19 @@ module StrongJobs
       count > arguments.count && count <= max
     end
 
-    # The fewest and the most arguments a caller could have passed.
-    def possible_arguments(limit)
+    # A dynamic call might send more than we can see, so this adds whatever else this method needs.
+    # If there's still a problem, it's with the arguments we can see.
+    def benefit_of_doubt(arguments)
+      arguments.dynamic ? fill_in(arguments.with(keywords: arguments.keywords.compact)) : arguments
+    end
+
+    # What a caller could have passed: the fewest arguments, the most, and what each unclear call allows.
+    def possible_arguments(limit, unclear)
       most = rest ? [positional.size, limit].max : positional.size
       [
         Arguments.new(count: required.size, keywords: required_keywords, dynamic: false),
-        Arguments.new(count: most, keywords:, dynamic: false)
+        Arguments.new(count: most, keywords: keyword_rest ? [*keywords, nil] : keywords, dynamic: false),
+        *unclear.map { |c| fill_in(c.arguments).with(dynamic: false) }.reject { |a| problem_with(a) }
       ].uniq
     end
 
@@ -129,6 +137,11 @@ module StrongJobs
     def switched(other) = (positional & other.keywords) | (keywords & other.positional)
 
     private
+
+    def fill_in(arguments)
+      needed = [required.size - received(arguments).first, 0].max
+      arguments.with(count: arguments.count + needed, keywords: arguments.keywords | required_keywords)
+    end
 
     def list(names) = names.map(&:inspect).join(", ")
 

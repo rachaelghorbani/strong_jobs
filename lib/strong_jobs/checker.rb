@@ -59,13 +59,14 @@ module StrongJobs
       return [] if jobs.all? { |job| @before.only_runs_now?(job) }
 
       calls = jobs.flat_map { |job| @before.queued_calls(job) }
-      known = calls.reject { |c| c.arguments.dynamic }.select { |c| old.problem_with(c.arguments).nil? }
+      unclear, clear = calls.partition { |c| c.arguments.dynamic }
+      known = clear.select { |c| old.problem_with(c.arguments).nil? }
       problems = known.filter_map { |c| problem(:queue, new, old, c.arguments, [c]) }
 
       # If we can't see every call, fall back to what the old method would have accepted.
-      if known.empty? || calls.any? { |c| c.arguments.dynamic } || jobs.any? { |job| @before.passed_around?(job) }
+      if known.empty? || unclear.any? || jobs.any? { |job| @before.passed_around?(job) }
         limit = new.positional.size + 1
-        problems += old.possible_arguments(limit).filter_map { |a| problem(:queue, new, old, a, []) }
+        problems += old.possible_arguments(limit, unclear).filter_map { |a| problem(:queue, new, old, a, []) }
       end
       problems
     end
@@ -73,13 +74,14 @@ module StrongJobs
     # Jobs queued by the new code, run by a server that hasn't been updated yet.
     # Accepting a new argument is safe until something sends it, so this only looks at calls.
     def old_server_problems(jobs, old, new)
-      unclear, known = jobs.flat_map { |job| @after.queued_calls(job) }.partition { |c| c.arguments.dynamic }
-      problems = known.reject { |c| new.problem_with(c.arguments) }
-                      .filter_map { |c| problem(:old_server, old, new, c.arguments, [c]) }
+      calls = jobs.flat_map { |job| @after.queued_calls(job) }.reject { |c| new.problem_with(new.benefit_of_doubt(c.arguments)) }
+      found = calls.to_h { |c| [c, problem(:old_server, old, new, old.benefit_of_doubt(c.arguments), [c])] }
+      problems = found.values.compact
+      unclear = calls.select { |c| c.arguments.dynamic && !found[c] }
 
       # A call that has just started using *args or **options may be sending the new arguments.
       if unclear.any? && jobs.none? { |job| @before.queued_calls(job).any? { |c| c.arguments.dynamic } }
-        problems += new.possible_arguments(old.positional.size + 1)
+        problems += new.possible_arguments(old.positional.size + 1, unclear)
                        .filter_map { |a| problem(:old_server, old, new, a, unclear) }
       end
       problems
@@ -96,10 +98,10 @@ module StrongJobs
 
     # Changes that don't raise an error, but give perform the wrong values.
     def wrong_values(receiver, sender, arguments)
-      hashed = receiver.takes_keywords? || !sender.takes_keywords? ? [] : arguments.keywords & receiver.positional
+      hashed = receiver.takes_keywords? || !sender.takes_keywords? ? [] : arguments.keywords.compact & receiver.positional
       if hashed.any?
         [:hashed, "No error, but `#{hashed.first}` would be a hash with the value inside it"]
-      elsif (name, landed = sender.misplaced(receiver, arguments))
+      elsif !arguments.dynamic && (name, landed = sender.misplaced(receiver, arguments))
         order = "the arguments are in a different order, so values land in the wrong place"
         moved = "the value for `#{name}` would land in `#{landed}`" if name && landed && sender.switched(receiver).any?
         [:reordered, "No error, but #{moved || order}"]

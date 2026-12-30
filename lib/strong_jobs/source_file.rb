@@ -5,9 +5,10 @@ module StrongJobs
   MethodDefinition = Data.define(:name, :signature, :owner, :path, :line)
 
   # A class or module as one file defines it. Ruby lets several files add to the same class.
-  Definition = Data.define(:name, :superclass, :prepends, :includes, :methods, :nesting)
+  Definition = Data.define(:name, :superclass, :prepends, :includes, :retries, :methods, :nesting)
 
   # A call on a class, like ExportJob.perform_later(user).
+  # runs_now is :perform_now or :perform if the job runs on the spot, or nil.
   Call = Data.define(:constant, :nesting, :name, :arguments, :runs_now, :path, :line)
 
   # A class used as a value, like `job_class = ExportJob` or "ExportJob".constantize.
@@ -77,9 +78,10 @@ module StrongJobs
 
     def visit_call_node(node)
       # ExportJob.new(user).perform_now never goes through the queue.
-      @run_now[node.receiver] = true if %i[perform perform_now].include?(node.name)
+      @run_now[node.receiver] = node.name if %i[perform perform_now].include?(node.name)
 
       include_modules(node) if node.receiver.nil?
+      @current.retries << node.name if @current && %i[retry_on retry_job].include?(node.name)
       record_call(node)
       super
     end
@@ -89,7 +91,7 @@ module StrongJobs
     def define(node, superclass)
       name = full_name(constant_name(node.constant_path) || "?")
       before = [@current, @singleton]
-      @current = Definition.new(name:, superclass:, prepends: [], includes: [], methods: {}, nesting: @nesting.dup)
+      @current = Definition.new(name:, superclass:, prepends: [], includes: [], retries: [], methods: {}, nesting: @nesting.dup)
       @singleton = false
       @definitions << @current
       @nesting.unshift(name)
@@ -137,7 +139,7 @@ module StrongJobs
       end
 
       @calls << Call.new(constant:, nesting: @nesting.dup, name:, arguments: Arguments.from(arguments),
-                         runs_now: name == :perform_now || @run_now.key?(node),
+                         runs_now: name == :perform_now ? name : @run_now[node],
                          path: @path, line: node.location.start_line)
     end
 

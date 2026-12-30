@@ -29,7 +29,9 @@ module StrongJobs
       else
         "Servers still running the old code #{verb} break on jobs the new code sends:"
       end
-      lines = problems.flat_map { |p| ["    #{p.error}", *p.calls.map { |c| "      queued at #{c.path}:#{c.line}" }] }
+      lines = problems.flat_map do |p|
+        ["    #{p.error}", *p.calls.map { |c| "      #{c.runs_now ? "retried after perform_now" : "queued"} at #{c.path}:#{c.line}" }]
+      end
       ["  #{title}", *lines].join("\n")
     end
 

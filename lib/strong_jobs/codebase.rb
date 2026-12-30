@@ -27,9 +27,11 @@ module StrongJobs
       @definitions.key?(parent) ? unseen_parent(parent, seen + [name]) : parent
     end
 
-    # Calls that put this job in the queue.
+    # Calls that put this job in the queue. If the job is retried, a perform_now that fails does too.
     def queued_calls(name)
-      calls_to(name).select { |c| !c.runs_now && %i[perform_later new].include?(c.name) }
+      calls_to(name).select do |c|
+        %i[perform_later perform_now new].include?(c.name) && (!c.runs_now || (c.runs_now == :perform_now && retried?(name)))
+      end
     end
 
     # True if the job is only ever run on the spot, so it never waits in the queue.
@@ -44,6 +46,15 @@ module StrongJobs
     end
 
     private
+
+    # True if the job, a parent class or a module uses retry_on or retry_job.
+    def retried?(name, seen = [])
+      return false if seen.include?(name) || !(parts = @definitions[name])
+      seen << name
+
+      parts.any? { |d| d.retries.any? || (d.prepends + d.includes).any? { |mod| retried?(resolve(mod, [d.name, *d.nesting]), seen) } } ||
+        retried?(parent_of(name), seen)
+    end
 
     def perform_from(parts, kind, seen)
       parts.each do |definition|

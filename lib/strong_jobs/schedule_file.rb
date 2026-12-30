@@ -32,10 +32,11 @@ module StrongJobs
       # A shared default or an added date can change what's sent.
       arguments = arguments.with(dynamic: true) if options.key?("<<") || options.key?("date_as_argument")
       @calls << Call.new(constant: "::#{name.value.delete_prefix("::")}", nesting: [], name: :perform_later, arguments:,
-                         runs_now: false, path: @path, line: name.start_line + 1)
+                         runs_now: nil, path: @path, line: name.start_line + 1)
     end
 
     def arguments_from(node)
+      # Only counts the arguments we're sure of.
       count, keywords, dynamic = 0, [], false
       case node
       when nil then nil
@@ -54,10 +55,10 @@ module StrongJobs
       when Psych::Nodes::Scalar
         # sidekiq-cron also accepts a list written as JSON text.
         dynamic = node.value.match?(/ERB|\A\[/)
-        count = 1 unless !node.quoted && ["", "~", "null"].include?(node.value)
+        count = 1 unless dynamic || !node.quoted && ["", "~", "null"].include?(node.value)
       else
         dynamic = @solid_queue || node.is_a?(Psych::Nodes::Alias)
-        count = 1
+        count = 1 unless dynamic
       end
       Arguments.new(count:, keywords:, dynamic:)
     end

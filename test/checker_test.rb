@@ -284,4 +284,76 @@ class CheckerTest < Minitest::Test
     problem = check("user, format: nil", "user, options, extra", calls: "ExportJob.perform_later(1, format: 2)", new_calls: "").first.problems.first
     assert_equal [[:extra], []], [problem.missing, problem.extra]
   end
+
+  # Calls and methods with ** in them
+
+  def test_starting_to_send_options
+    findings = check("user", "user, **options", calls: "ExportJob.perform_later(1)", new_calls: "ExportJob.perform_later(1, **opts)")
+    problem = findings.first&.problems&.first
+    assert_equal [:old_server, "ArgumentError: wrong number of arguments (given 2, expected 1)"], [problem&.where, problem&.error]
+    assert_includes StrongJobs::Report.new(findings).to_s, "may break"
+  end
+
+  def test_no_longer_accepting_any_options
+    ["", "ExportJob.perform_later(1, **opts)"].each do |call|
+      { "user, format: nil" => "ArgumentError: unknown keywords", "user" => "ArgumentError: wrong number of arguments (given 2, expected 1)" }.each do |new, error|
+        findings = check("user, **options", new, calls: call, new_calls: "")
+        assert_equal [error], findings.flat_map(&:problems).map(&:error), "#{new} with #{call}"
+        text = StrongJobs::Report.new(findings).to_s
+        assert_includes text, "may break"
+        assert_includes text, "add a new job class"
+        refute_includes text, "``"
+      end
+    end
+    assert_empty problems("user, **options", "user, format: nil", calls: "ExportJob.perform_later(1, format: 2)")
+    assert_empty problems("(a, b), **options", "(a, b), options = {}", new_calls: "")
+  end
+
+  def test_visible_arguments_are_checked_even_if_older_calls_were_unclear
+    { "format: 2, **opts" => "user, format: nil", "2, **opts" => "user, format = nil", "2, *more" => "user, format = nil" }.each do |added, new|
+      old_call = "ExportJob.perform_later(1, #{added.split(", ").last})"
+      found = check("user", new, calls: old_call, new_calls: "ExportJob.perform_later(1, #{added})").flat_map(&:problems).select { |p| p.where == :old_server }
+      assert_equal [[:extra_arguments, [:format]]], found.map { |p| [p.kind, p.extra] }, added
+      assert_equal 1, found.first.calls.size
+    end
+    assert_equal [%i[old_server unknown_keywords]],
+                 problems("user, size:", "user, size:, format: nil", calls: "ExportJob.perform_later(1, **opts)", new_calls: "ExportJob.perform_later(1, format: 2, **opts)")
+  end
+
+  def test_what_a_list_might_hold_is_not_called_missing_or_extra
+    assert_empty problems("user, account", "user, account, format: nil", calls: "ExportJob.perform_later(*list)")
+    assert_empty problems("user, account = nil", "user, account = nil, format = nil", calls: "ExportJob.perform_later(1, **opts)")
+  end
+
+  def test_options_that_arrive_as_one_hash
+    assert_equal [%i[queue missing_arguments]], problems("options", "options, format: nil", calls: "ExportJob.perform_later(**opts)", new_calls: "")
+    assert_equal [%i[old_server missing_arguments]], problems("options, format: nil", "options", new_calls: "ExportJob.perform_later(**opts)").select { |where, _| where == :old_server }
+  end
+
+  # A failed perform_now goes in the queue if the job is retried
+
+  def test_retried_jobs_wait_in_the_queue
+    job = ->(params, body, parent = "ApplicationJob") { "class ExportJob < #{parent}\n #{body}\n def perform(#{params}); end\nend" }
+    ways = {
+      "its own" => { job: ["retry_on Timeout::Error"] },
+      "retry_job" => { job: ["rescue_from(Timeout::Error) { retry_job }"] },
+      "parent" => { job: ["", "BaseJob"], "app/jobs/base_job.rb" => "class BaseJob < ApplicationJob\n retry_on Timeout::Error\nend" },
+      "ApplicationJob" => { job: [""], "app/jobs/application_job.rb" => "class ApplicationJob < ActiveJob::Base\n retry_on Timeout::Error\nend" },
+      "concern" => { job: ["include Retries"], "app/jobs/concerns/retries.rb" => "module Retries\n extend ActiveSupport::Concern\n included do\n  retry_on Timeout::Error\n end\nend" },
+      "hook" => { job: ["include Retries"], "lib/retries.rb" => "module Retries\n def self.included(base) = base.retry_on(Timeout::Error)\nend" }
+    }
+    ways.each do |name, files|
+      body, parent = files[:job]
+      app = lambda do |params, call|
+        codebase(files.except(:job).merge("app/jobs/export_job.rb" => job.(params, body, *parent), "app/models/user.rb" => call))
+      end
+      kinds = ->(old, new) { StrongJobs::Checker.new(old, new).findings.flat_map(&:problems).map { |p| [p.where, p.kind] } }
+      ["ExportJob.perform_now(1)", "ExportJob.new(1).perform_now"].each do |call|
+        assert_equal [%i[queue missing_arguments]], kinds.(app.("user", call), app.("user, account", call)), "#{name}: #{call}"
+      end
+      assert_equal [%i[old_server extra_arguments]],
+                   kinds.(app.("user", "ExportJob.perform_now(1)"), app.("user, format = nil", "ExportJob.perform_now(1, 2)")), name
+      assert_empty kinds.(app.("user", "ExportJob.new(1).perform"), app.("user, account", "ExportJob.new(1, 2).perform")), name
+    end
+  end
 end
