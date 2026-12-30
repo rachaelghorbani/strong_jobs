@@ -80,6 +80,7 @@ class CheckerTest < Minitest::Test
   def test_starting_to_send_options_it_cannot_read
     findings = check("user", "user, format: nil", calls: "ExportJob.perform_later(1)", new_calls: "ExportJob.perform_later(1, **options)")
     assert_equal [%i[old_server extra_arguments]], findings.first.problems.map { |p| [p.where, p.kind] }
+    assert_includes StrongJobs::Report.new(findings).to_s, "Servers still running the old code may break"
   end
 
   def test_options_it_could_never_read_are_not_blamed_on_this_change
