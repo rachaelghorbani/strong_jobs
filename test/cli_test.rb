@@ -330,6 +330,14 @@ class CLITest < Minitest::Test
     assert_includes out, "1 unsafe job change found."
   end
 
+  def test_schedule_arguments_with_a_shared_key
+    ["{*k : 1}", "{<<: *shared}", "{[1]: 2}"].each do |hash|
+      yaml = "k: &k format\ns: &shared {size: 1}\na: {class: ExportJob, args: [1, #{hash}]}\n"
+      arguments = StrongJobs::ScheduleFile.new("config/recurring.yml", yaml).calls.first.arguments
+      assert_equal [1, [], true], [arguments.count, arguments.keywords, arguments.dynamic], hash
+    end
+  end
+
   def test_reading_schedules
     read = ->(yaml, file: "schedule") { StrongJobs::ScheduleFile.new("config/#{file}.yml", yaml).calls.first }
     assert_equal 5, read.("<%# a\nb %>\n<% if x\n%>\na: {class: ExportJob}\n").line

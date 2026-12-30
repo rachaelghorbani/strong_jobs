@@ -43,7 +43,10 @@ module StrongJobs
         *values, last = node.children
         # Solid Queue sends a last hash as keywords. sidekiq-cron sends it as one value.
         if @solid_queue && last.is_a?(Psych::Nodes::Mapping)
-          keywords = last.children.each_slice(2).map { |key, _| key.value.delete_prefix(":").to_sym }
+          names = last.children.each_slice(2).map { |key, _| key.value if key.is_a?(Psych::Nodes::Scalar) && key.value != "<<" }
+          # A name shared from somewhere else in the file, like `*key`, isn't one we can read here.
+          dynamic = names.include?(nil)
+          keywords = names.compact.map { |key| key.delete_prefix(":").to_sym }
         else
           values = node.children
         end
