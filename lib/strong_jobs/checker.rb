@@ -99,8 +99,10 @@ module StrongJobs
       hashed = receiver.takes_keywords? || !sender.takes_keywords? ? [] : arguments.keywords & receiver.positional
       if hashed.any?
         [:hashed, "No error, but `#{hashed.first}` would be a hash with the value inside it"]
-      elsif sender.reordered_by?(receiver, arguments.count)
-        [:reordered, "No error, but the arguments are in a different order, so values land in the wrong place"]
+      elsif (name, landed = sender.misplaced(receiver, arguments))
+        order = "the arguments are in a different order, so values land in the wrong place"
+        moved = "the value for `#{name}` would land in `#{landed}`" if name && landed && sender.switched(receiver).any?
+        [:reordered, "No error, but #{moved || order}"]
       end
     end
   end

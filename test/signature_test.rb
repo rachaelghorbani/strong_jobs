@@ -21,6 +21,26 @@ class SignatureTest < Minitest::Test
     end
   end
 
+  def test_arguments_stay_in_the_order_they_are_written
+    node = Prism.parse("def perform(a, b = 0, *rest, c); end").value.statements.body.first
+    assert_equal %i[a b c], StrongJobs::Signature.from(node).positional
+  end
+
+  # Runs each method for real, and compares where the values end up.
+  def test_values_land_where_ruby_puts_them
+    ["a", "a, b = 0", "a, b = 0, c", "a = 0, b = 0, c", "a, *r", "a, *r, b", "a, b = 0, *r, c", "*r, a", "a = 0, *r, b, c", "*r"].each do |params|
+      signature = StrongJobs::Signature.from(Prism.parse("def perform(#{params}); end").value.statements.body.first)
+      object = Object.new
+      object.instance_eval("def perform(#{params}) = binding")
+      (signature.required.size..signature.max.clamp(..5)).each do |count|
+        values = (1..count).to_a
+        found = object.perform(*values)
+        actual = values.map { |v| (found.local_variables - [:r]).find { |name| found.local_variable_get(name) == v } }
+        assert_equal actual, signature.filled(count), "perform(#{params}) with #{count}"
+      end
+    end
+  end
+
   private
 
   # Saves the job as the queue would, then loads and runs it.

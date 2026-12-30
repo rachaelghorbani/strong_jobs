@@ -45,7 +45,7 @@ module StrongJobs
         [" One method can't take #{list(names)} both ways. Use a different name for the new one, or a new job class:", NEW_JOB]
       elsif old.moves?(new) || problems.any? { |p| p.kind == :reordered }
         [" Keep the existing arguments in the same order, and add new ones at the end. If you can't, use a new job class:", NEW_JOB]
-      elsif problems.any? { |p| unnamed?(p) || ((old.rest || new.rest) && p.kind.end_with?("_arguments")) }
+      elsif problems.any? { |p| unnamed?(p) || ((old.shifts? || new.shifts?) && p.kind.end_with?("_arguments")) }
         [nil, NEW_JOB]
       else
         [nil, two_deploys(problems)]

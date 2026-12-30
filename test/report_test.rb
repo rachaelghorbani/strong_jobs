@@ -71,4 +71,12 @@ class ReportTest < Minitest::Test
     assert_includes text, "add a new job class"
     refute_includes text, "a default value"
   end
+
+  def test_an_optional_argument_before_a_required_one_needs_a_new_job_class
+    [["a, b = nil, c", "a, b, c", "1, 2"], ["a, b = nil, c", "a", "1, 2, 3"], ["a, b = nil", "a, b = nil, c", "1"]].each do |old, new, values|
+      text = report(old, new, calls: "ExportJob.perform_later(#{values})", new_calls: "")
+      assert_includes text, "add a new job class", new
+      refute_includes text, "a default value", new
+    end
+  end
 end

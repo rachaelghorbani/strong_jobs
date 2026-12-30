@@ -248,6 +248,33 @@ class CheckerTest < Minitest::Test
     assert_equal [%i[queue reordered]], problems("a, b", "b, *rest", calls: "ExportJob.perform_later(1, 2)", new_calls: "")
   end
 
+  def test_values_land_in_the_order_the_arguments_are_written
+    three = "ExportJob.perform_later(1, 2, 3)"
+    assert_equal [%i[queue reordered]], problems("a, b = nil, c", "a, c, b = nil", calls: three, new_calls: "")
+    assert_empty problems("a, b = nil, c", "a, c, b = nil", calls: "ExportJob.perform_later(1, 2)")
+    assert_empty problems("a, b, c", "a, b = nil, c", calls: three)
+    assert_equal [%i[queue reordered]], problems("a, *rest, b", "a, b, *rest", calls: three, new_calls: "")
+  end
+
+  def test_a_value_that_lands_in_a_different_argument
+    old_job = check("user", "account, user: nil", calls: "ExportJob.perform_later(1)", new_calls: "").first.problems.first
+    assert_equal [:queue, "No error, but the value for `user` would land in `account`"], [old_job.where, old_job.error]
+    new_job = check("user", "account, user: nil", calls: "", new_calls: "ExportJob.perform_later(1)").first.problems.find { |p| p.where == :old_server }
+    assert_equal "No error, but the value for `account` would land in `user`", new_job.error
+    assert_empty problems("user", "account, format: nil", calls: "ExportJob.perform_later(1)")
+  end
+
+  def test_keywords_that_become_a_hash_count_as_a_value
+    assert_empty problems("a", "a = nil, b = nil", calls: "ExportJob.perform_later(a: 1)")
+    assert_empty problems("a, b", "a, b: nil", calls: "ExportJob.perform_later(1, b: 2)", new_calls: "")
+    assert_equal [%i[queue reordered]], problems("a, b", "b, a", calls: "ExportJob.perform_later(1, c: 2)", new_calls: "")
+  end
+
+  def test_only_names_arguments_that_were_sent
+    problem = check("a, b = nil, c", "a", calls: "ExportJob.perform_later(1, 2)", new_calls: "").first.problems.first
+    assert_equal [:c], problem.extra
+  end
+
   def test_starting_to_send_a_list_it_cannot_read
     assert_equal [%i[old_server extra_arguments]],
                  problems("user", "user, *rest", calls: "ExportJob.perform_later(1)", new_calls: "ExportJob.perform_later(1, *more)")

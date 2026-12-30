@@ -19,8 +19,8 @@ module StrongJobs
     end
   end
 
-  # The arguments a method accepts.
-  Signature = Data.define(:required, :optional, :rest, :required_keywords, :optional_keywords, :keyword_rest, :source) do
+  # The arguments a method accepts, in the order Ruby allows: perform(first, optional = nil, *rest, last, keyword:).
+  Signature = Data.define(:first, :optional, :rest, :last, :required_keywords, :optional_keywords, :keyword_rest, :source) do
     def self.from(node)
       params = node.parameters
       names = ->(list) { (list || []).map { |p| p.respond_to?(:name) ? p.name : nil } }
@@ -28,9 +28,10 @@ module StrongJobs
       forwards = params&.keyword_rest.is_a?(Prism::ForwardingParameterNode)
 
       new(
-        required: names.(params&.requireds) + names.(params&.posts),
+        first: names.(params&.requireds),
         optional: names.(params&.optionals),
         rest: !params&.rest.nil? || forwards,
+        last: names.(params&.posts),
         required_keywords: names.(required),
         optional_keywords: names.(optional),
         keyword_rest: params&.keyword_rest.is_a?(Prism::KeywordRestParameterNode) || forwards,
@@ -38,7 +39,8 @@ module StrongJobs
       )
     end
 
-    def positional = required + optional
+    def required = first + last
+    def positional = first + optional + last
     def keywords = required_keywords + optional_keywords
     def max = rest ? Float::INFINITY : positional.size
 
@@ -75,9 +77,15 @@ module StrongJobs
     # keywords, so the other names come from the method it was written for.
     def not_taken_from(arguments, sender)
       sent, sent_keywords = sender.received(arguments)
-      extra = rest ? [] : sender.positional.first(sent).drop(positional.size)
-      extra += sent_keywords - keywords unless keyword_rest || received(arguments).first.between?(arguments.count + 1, max)
+      extra = rest ? [] : sender.filled(sent).drop(positional.size).compact
+      extra += sent_keywords - keywords unless keyword_rest || takes_as_hash?(arguments)
       extra
+    end
+
+    # True if this method would get the call's keywords as one hash, and has room for it.
+    def takes_as_hash?(arguments)
+      count, = received(arguments)
+      count > arguments.count && count <= max
     end
 
     # The fewest and the most arguments a caller could have passed.
@@ -89,14 +97,28 @@ module StrongJobs
       ].uniq
     end
 
-    # True if a value passed for one argument would now land in a different one.
-    def reordered_by?(other, count)
-      old_names, new_names = positional, other.positional
-      old_names.first(count).each_with_index.any? do |name, i|
-        next if name == new_names[i]
-        new_names.include?(name) || old_names.include?(new_names[i])
+    # Which argument each value lands in when a call sends `count` of them. nil means *rest, or no name.
+    # Ruby fills the required ones first, then the optional ones from the left.
+    def filled(count)
+      spare = [count - required.size, 0].max
+      first + optional.first(spare) + [nil] * [spare - optional.size, 0].max + last
+    end
+
+    # The first value that would land in a different argument than it was sent for, as [sent for, lands in].
+    # A new name in the same place looks like a rename, so it only counts if either method also has the other name.
+    def misplaced(other, arguments)
+      count, other_count = received(arguments).first, other.received(arguments).first
+      both = [count, other_count].min
+      filled(count).first(both).zip(other.filled(other_count)).find do |name, landed|
+        name != landed && ((name && other.names.include?(name)) || (landed && names.include?(landed)))
       end
     end
+
+    def names = positional + keywords
+
+    # True if the same argument can get a different value depending on how many are sent.
+    # In perform(user, format = nil, size), size is the second value or the third.
+    def shifts? = rest || (optional.any? && last.any?)
 
     # True if both methods take an argument with the same name in different positions.
     def moves?(other)
