@@ -52,13 +52,19 @@ module StrongJobs
         next [path, ScheduleFile.new(path, source)].tap { |_, file| skip(path, file.errors.first) if file.errors.any? } if path.match?(SCHEDULE)
 
         file = SourceFile.new(path, source)
-        if file.errors.any? && path.include?("templates/") && source.include?("<%")
+        if template?(file, source)
           skip(path, "it looks like a template") if changed
           next
         end
         raise Error, "#{path} has a syntax error: #{file.errors.first}" if changed && file.errors.any?
         [path, file]
       end.to_h
+    end
+
+    # Ruby can't read ERB tags, so a template has a syntax error on a line with a tag.
+    def template?(file, source)
+      lines = source.lines
+      file.error_lines.any? { |number| lines[number - 1]&.include?("<%") }
     end
 
     def skip(path, reason) = @warnings |= ["Skipped #{path}: #{reason}"]

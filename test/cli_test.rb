@@ -128,6 +128,16 @@ class CLITest < Minitest::Test
 
   # Files it can't use
 
+  def test_a_template_anywhere_is_skipped
+    ["class <%= name %>Job\nend\n", "class A\n  <% if x %>\n  b\n  <% end %>\nend\n", "class A\n  self.table = <%= t %>\n  def b(<%= c %>)\n  end\nend\n",
+     "<%= header %>\nclass A\nend\n", "<% module_namespacing do -%>\nclass A < B\nend\n<% end -%>\n"].each do |source|
+      write "lib/generators/x/files/j.rb", source
+      code, _, err = run_cli("check")
+      assert_equal 0, code, source
+      assert_includes err, "Skipped lib/generators/x/files/j.rb"
+    end
+  end
+
   def test_a_generator_template_is_skipped
     write "lib/generators/job/templates/job.rb", "class <%= class_name %>Job < ApplicationJob\nend\n"
     change_job "user, account"

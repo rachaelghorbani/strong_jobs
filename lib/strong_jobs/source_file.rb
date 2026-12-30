@@ -18,7 +18,7 @@ module StrongJobs
     # Calls that may queue the job without us seeing how.
     INDIRECT = [*SENDS, :method, :public_method].freeze
 
-    attr_reader :path, :definitions, :calls, :references, :errors
+    attr_reader :path, :definitions, :calls, :references, :errors, :error_lines
 
     def initialize(path, source)
       @path = path
@@ -31,6 +31,7 @@ module StrongJobs
 
       result = Prism.parse(source)
       @errors = result.errors.map(&:message)
+      @error_lines = result.errors.map { |e| e.location.start_line }
       result.value.accept(self)
     end
 
