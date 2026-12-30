@@ -299,6 +299,23 @@ class CLITest < Minitest::Test
     assert_includes err, "Couldn't check test/app #{shas[2]}"
   end
 
+  def test_a_file_name_that_is_not_valid_text
+    change_job "user"
+    write "notes.txt", "hi"
+    commit_to_main
+    change_job "user, account"
+    blob = IO.popen(["git", "-C", @dir, "hash-object", "notes.txt"], &:read).chomp
+    # Not every computer can save a file with this name, so it only goes in git.
+    names = ["caf\xE9.txt", "app/jobs/caf\xE9_job.rb"].map { |name| "100644 #{blob}\t#{name}\0".b }
+    IO.popen(["git", "-C", @dir, "update-index", "-z", "--index-info"], "wb") { |io| io << names.join }
+    assert_equal [1, ""], run_cli("check").values_at(0, 2)
+    git "add", "app"
+    IO.popen(["git", "-C", @dir, "update-index", "-z", "--index-info"], "wb") { |io| io << names.join }
+    git "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "x"
+    assert_equal [1, ""], run_cli("check", "--head", "HEAD").values_at(0, 2)
+    assert_equal [0, ""], run_cli("check", "--base", "HEAD", "--head", "HEAD").values_at(0, 2)
+  end
+
   # Finding where to compare from
 
   def test_which_branch_it_compares_with

@@ -34,19 +34,19 @@ module StrongJobs
         new = tree(@head)
         (old_tree.keys - new.keys).to_h { |path| [path, nil] }.merge(contents(new.reject { |path, sha| old_tree[path] == sha }))
       else
-        paths = git("diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", @base).split("\0") |
-          git("ls-files", "--others", "--exclude-standard", "-z").split("\0")
-        paths.select { |path| read?(path) }.to_h do |path|
+        paths = list("diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", @base) |
+          list("ls-files", "--others", "--exclude-standard", "-z")
+        paths.select { |path| read?(path.scrub) }.to_h do |path|
           full_path = File.join(@directory, path)
-          [path, (File.read(full_path, encoding: "UTF-8") if File.file?(full_path))]
+          [path.scrub, (File.read(full_path, encoding: "UTF-8") if File.file?(full_path))]
         end
       end
     end
 
     # Path => blob id, for every file we read in a commit.
     def tree(ref)
-      git("ls-tree", "-r", "-z", ref).split("\0").filter_map do |entry|
-        details, path = entry.split("\t", 2)
+      list("ls-tree", "-r", "-z", ref).filter_map do |entry|
+        details, path = entry.scrub.split("\t", 2)
         mode, _type, sha = details.split
         [path, sha] if mode.start_with?("100") && read?(path)
       end.to_h
@@ -97,6 +97,9 @@ module StrongJobs
     rescue Error
       raise Error, "Couldn't find #{name} in this git repository#{shallow_hint}"
     end
+
+    # Splits as bytes, since a file name can be any bytes at all, not just valid text.
+    def list(*arguments) = git(*arguments).b.split("\0").map { |item| item.force_encoding("UTF-8") }
 
     def git(*arguments)
       output, error, status = Open3.capture3("git", "-C", @directory, *arguments)
