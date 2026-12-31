@@ -4,6 +4,8 @@
 
 These are the 16 it flagged:
 
+Flagged means the change was risky during a deploy, not that it caused a failure. That depends on how each app is deployed and what was in its queue. This project isn't affiliated with Chatwoot, Fizzy or Sure.
+
 | App | Commit | Jobs |
 |---|---|---|
 | Fizzy | [b8630bdb](https://github.com/basecamp/fizzy/commit/b8630bdb249e58198c1d7d42d134d484315fa2eb) | `User::Highlights::GenerateAllJob` |
