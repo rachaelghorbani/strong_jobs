@@ -135,6 +135,9 @@ module StrongJobs
       (positional & other.positional).compact.any? { |name| positional.index(name) != other.positional.index(name) }
     end
 
+    # Arguments with a new name in the same place, as [old name, new name].
+    def renamed(other) = positional.zip(other.positional).select { |pair| pair.all? && pair.uniq.size == 2 }
+
     # Names that are positional in one method and keywords in the other.
     def switched(other) = (positional & other.keywords) | (keywords & other.positional)
 

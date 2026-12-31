@@ -50,8 +50,17 @@ module StrongJobs
       elsif problems.any? { |p| unnamed?(p) || ((old.shifts? || new.shifts?) && p.kind.end_with?("_arguments")) }
         [nil, NEW_JOB]
       else
-        [nil, two_deploys(problems)]
+        [rename_hint(old.renamed(new)), two_deploys(problems)]
       end
+    end
+
+    # We can't tell a new name for the same value from a different value, and the steps only work for a new name.
+    def rename_hint(pairs)
+      return if pairs.empty?
+      before, after = pairs.transpose
+      one = pairs.one?
+      " If #{list(after)} #{one ? "holds a different value" : "hold different values"} than #{list(before)} did, use a new job class. " \
+        "If #{one ? "it's just a new name" : "they're just new names"}, follow these steps:"
     end
 
     # Without a name, there's nothing to give a default value to, as with perform(user, (a, b)).

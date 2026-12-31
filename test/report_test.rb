@@ -79,4 +79,23 @@ class ReportTest < Minitest::Test
       refute_includes text, "a default value", new
     end
   end
+
+  # From Diaspora (482cbe7f) and Feedbin (a7113444): the old values can't be used as the new arguments.
+  def test_an_argument_that_may_have_been_replaced
+    text = report("type, id", "report_id", calls: "ExportJob.perform_later(1, 2)", new_calls: "ExportJob.perform_later(1)")
+    assert_includes text, "Safe way: If `report_id` holds a different value than `type` did, use a new job class. " \
+                          "If it's just a new name, follow these steps:\n    1. In this deploy, give `id` a default value"
+
+    text = report("after_id, finish_id, size", "batch, schedule", calls: "ExportJob.perform_later(1, 2, 3)", new_calls: "")
+    assert_includes text, "If `batch` and `schedule` hold different values than `after_id` and `finish_id` did, use a new job class. " \
+                          "If they're just new names, follow these steps:"
+  end
+
+  def test_arguments_that_keep_their_names_need_no_hint
+    [report("user", "user, account", calls: "ExportJob.perform_later(1)"),
+     report("user, format", "user", calls: "ExportJob.perform_later(1, 2)"),
+     report("user, format: nil", "user", calls: "ExportJob.perform_later(1, format: 2)")].each do |text|
+      assert_includes text, "Safe way:\n"
+    end
+  end
 end
