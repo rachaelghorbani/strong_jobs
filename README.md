@@ -51,24 +51,32 @@ A server that hasn't updated yet picks up the new job and fails. The safe way is
 
 ## Setup
 
-It isn't on RubyGems yet, so install it from a local copy:
-
 ```bash
-cd strong_jobs
-bundle exec rake install:local
+gem install strong_jobs
 ```
 
-Then run it from your app. You don't need to add it to your Gemfile.
+Then run it from your app, on the branch you want to check:
 
 ```bash
+git fetch
 strong_jobs check
 ```
+
+You don't have to add it to your Gemfile, since it never runs inside your app. If you want your whole team and CI to use the same version, you can:
+
+```ruby
+gem "strong_jobs", group: [:development, :test], require: false
+```
+
+Then run `bundle install`, and use `bundle exec strong_jobs check`.
+
+It compares with `origin/main` as of your last `git fetch`, so fetch first. If there's no `origin/main`, it tries `origin/master`, then your local `main` and `master`.
 
 It needs Ruby 3.2 or newer and git. It reads your code without running it, so it doesn't need Rails to start, a database or any configuration.
 
 | Option | What it does |
 |---|---|
-| `--base REF` | Compare with another branch or commit. The default is main or master. |
+| `--base REF` | Compare with another branch or commit |
 | `--head REF` | Check a commit instead of your files as they are now |
 | `--ignore JOB` | Skip a job you know is safe. Can be used more than once. |
 
@@ -92,6 +100,8 @@ It also reads `config/recurring.yml` (Solid Queue) and `config/schedule.yml` (si
 
 It was run on 429 past commits that touched jobs or mailers in Chatwoot, Fizzy and Sure. It flagged 18 jobs in 16 commits. [Here's the full list](docs/real_commits.md), and how to run it again.
 
+This was before it supported Sidekiq directly, so it only shows how it does with Active Job. Adding Sidekiq support didn't change these results.
+
 - In all 18, the new code queued the job in a way the old `perform` wouldn't accept. In 15 of them the new argument was optional, which is easy to miss in review.
 - 3 could also have broken jobs already in the queue.
 - Every warning was checked against the code that queues the job, and each one matched a real change to what gets sent.
@@ -100,26 +110,37 @@ This shows the changes were risky, not that they caused failures. That depends o
 
 ## What it doesn't catch
 
-- Deleted or renamed job classes, and mailers
-- An argument replaced by a different one in the same place. `perform(user_id)` becoming `perform(account_id)` looks the same as a rename, so it passes, even though old jobs would use a user's id as an account's.
-- Arguments that keep their name but change type, or a hash whose keys change
-- What's sent through a variable, like `job_class.perform_later(user)` or a saved `job = ExportJob.set(wait: 1.hour)`. If it can see the class or its name being passed around, it falls back to what the old `perform` accepted for jobs in the queue. New arguments sent this way are missed.
-- Jobs whose parent class comes from a gem, since it can't tell if they're jobs. It prints a warning when their arguments change. An `ApplicationJob` it can't find is assumed to be one.
+The main ones:
+
+- **An argument replaced by a different one in the same place.** `perform(user_id)` becoming `perform(account_id)` looks the same as a rename, so it passes, even though old jobs would use a user's id as an account's.
+- **Arguments that keep their name but change type,** or a hash whose keys change
+- **Deleted or renamed job classes, and mailers**
+- **What's sent through a variable,** like `job_class.perform_later(user)` or a saved `job = ExportJob.set(wait: 1.hour)`. If it can see the class or its name being passed around, it falls back to what the old `perform` accepted for jobs in the queue. New arguments sent this way are missed.
+
+Jobs it can't see, or can't be sure about:
+
+- Jobs whose parent class comes from a gem. It prints a warning when their arguments change. The exception is an `ApplicationJob` it can't find, which it assumes is an Active Job.
+- Sidekiq added by `base.include` in a `self.included` hook, or by a module from a gem. Those jobs are skipped without a warning.
+- `Sidekiq::IterableJob`, which gives its arguments to `build_enumerator` instead of `perform`
+- A job that moves between Active Job and Sidekiq
+- Jobs made with `Class.new(ApplicationJob)`
 - Changes to the real `perform` when a prepended module has its own `perform` that calls `super`
+
+Calls it can't see, or can't fully read:
+
 - Jobs queued from a helper method in a parent class or concern
 - Jobs queued from views (`.erb`, `.jbuilder`)
-- Jobs made with `Class.new(ApplicationJob)`
-- `job = ExportJob.new(1); job.perform_now` is treated as queued, so it can warn when it shouldn't
 - Job names built from pieces, like `"#{type}Job".constantize`
-- Jobs queued by migrations that are already on main. Most ran long ago, but a big backfill from yesterday could still have jobs waiting.
-- `command:` tasks in `config/recurring.yml`, and schedules kept in other files
+- `Sidekiq::Client.push` and `Sidekiq::Client.push_bulk`. New arguments sent this way are missed.
+- Bulk calls (`perform_bulk`, or `push_bulk` from the sidekiq-bulk gem), unless the arguments are written as a list, like `[[1, 2], [3, 4]]` or `ids.map { |id| [id, 2] }`. Ones that end in `.compact` or use `map.with_index` can't be read, so new arguments can be missed.
+- `command:` tasks in `config/recurring.yml`, sidekiq-scheduler's config, and schedules kept in other files
+
+Jobs from before your branch:
+
 - Jobs queued before the version you're comparing with, such as ones scheduled weeks ago
-- Sidekiq jobs queued with `Sidekiq::Client.push` or `Sidekiq::Client.push_bulk`. New arguments sent this way are missed.
-- Bulk calls (`perform_bulk`, or `push_bulk` from the sidekiq-bulk gem) whose arguments aren't written as a list in the block, such as ones ending in `.compact`. New arguments sent this way can be missed.
-- Sidekiq added by `base.include` in a `self.included` hook, or by a module from a gem. Those jobs are skipped without a warning.
-- A job that moves between Active Job and Sidekiq
-- `Sidekiq::IterableJob`, which gives its arguments to `build_enumerator` instead of `perform`
-- Schedules in sidekiq-scheduler's config
+- Jobs queued by migrations that are already on main. Most ran long ago, but a big backfill from yesterday could still have jobs waiting.
+
+It can also warn when it shouldn't: `job = ExportJob.new(1); job.perform_now` is treated as queued.
 
 ## Tests
 
