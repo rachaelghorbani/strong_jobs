@@ -9,8 +9,8 @@ Gem::Specification.new do |spec|
                      "would break jobs already in the queue, or servers still running the old code."
   spec.homepage = "https://github.com/rachaelghorbani/strong_jobs"
   spec.license = "MIT"
-  # Not published yet. This makes `gem push` refuse to upload it.
-  spec.metadata["allowed_push_host"] = "https://not-published.invalid"
+  spec.metadata["source_code_uri"] = spec.homepage
+  spec.metadata["rubygems_mfa_required"] = "true"
   spec.required_ruby_version = ">= 3.2"
 
   spec.files = Dir["lib/**/*.rb", "exe/*", "README.md", "LICENSE.txt"]
