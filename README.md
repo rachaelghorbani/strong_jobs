@@ -116,6 +116,7 @@ The main ones:
 - **Arguments that keep their name but change type,** or a hash whose keys change
 - **Deleted or renamed job classes, and mailers**
 - **What's sent through a variable,** like `job_class.perform_later(user)` or a saved `job = ExportJob.set(wait: 1.hour)`. If it can see the class or its name being passed around, it falls back to what the old `perform` accepted for jobs in the queue. New arguments sent this way are missed.
+- **Two pull requests that are safe alone but deployed together.** If one accepts a new argument and the next starts sending it, both pass, but they need separate deploys. To check everything you're about to deploy, compare with the commit that's live now: `strong_jobs check --base LAST_DEPLOYED_COMMIT`.
 
 Jobs it can't see, or can't be sure about:
 
