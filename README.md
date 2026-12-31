@@ -49,6 +49,8 @@ If you add a required argument during that week, the job fails when it finally r
 
 A server that hasn't updated yet picks up the new job and fails. The safe way is two deploys: accept the argument first, then send it.
 
+Both happened to GitLab in 2022, when a new argument was added to one of its Sidekiq jobs. [Their fix](https://gitlab.com/gitlab-org/gitlab/-/merge_requests/87243) explains what went wrong.
+
 ## Setup
 
 ```bash
@@ -98,13 +100,19 @@ It also reads `config/recurring.yml` (Solid Queue) and `config/schedule.yml` (si
 
 ## Tried on real apps
 
-It was run on 429 past commits that touched jobs or mailers in Chatwoot, Fizzy and Sure. It flagged 18 jobs in 16 commits. [Here's the full list](docs/real_commits.md), and how to run it again.
+It was run on past commits that touched jobs or mailers in seven open source apps. [Here's the full list](docs/real_commits.md), and how to run it again.
 
-This was before it supported Sidekiq directly, so it only shows how it does with Active Job. Adding Sidekiq support didn't change these results.
+**Active Job:** 429 commits from Chatwoot, Fizzy and Sure. It flagged 18 jobs in 16 commits.
 
 - In all 18, the new code queued the job in a way the old `perform` wouldn't accept. In 15 of them the new argument was optional, which is easy to miss in review.
 - 3 could also have broken jobs already in the queue.
 - Every warning was checked against the code that queues the job, and each one matched a real change to what gets sent.
+
+**Sidekiq:** 696 commits from Mastodon, Forem, Feedbin and Diaspora. It flagged 34 jobs in 31 commits.
+
+- 32 matched the code that queues the job. The other 2 are probably false alarms. They said "may break", but nothing in the app sends the arguments they warned about.
+- It missed at least 2 changes that would break on old servers. One sent its arguments with `Sidekiq::Client.push_bulk`, and the other built them with `.compact`. Both are listed below.
+- It doesn't check deleted jobs, and 35 of the commits deleted a file from the job folders.
 
 This shows the changes were risky, not that they caused failures. That depends on how each app is deployed and what was in its queue. Some of these commits may also have been deployed together with others.
 
