@@ -114,7 +114,10 @@ This shows the changes were risky, not that they caused failures. That depends o
 - Jobs queued by migrations that are already on main. Most ran long ago, but a big backfill from yesterday could still have jobs waiting.
 - `command:` tasks in `config/recurring.yml`, and schedules kept in other files
 - Jobs queued before the version you're comparing with, such as ones scheduled weeks ago
-- Sidekiq jobs queued with `Sidekiq::Client.push` or `push_bulk`. New arguments sent this way are missed.
+- Sidekiq jobs queued with `Sidekiq::Client.push` or `Sidekiq::Client.push_bulk`. New arguments sent this way are missed.
+- Bulk calls (`perform_bulk`, or `push_bulk` from the sidekiq-bulk gem) whose arguments aren't written as a list in the block, such as ones ending in `.compact`. New arguments sent this way can be missed.
+- Sidekiq added by `base.include` in a `self.included` hook, or by a module from a gem. Those jobs are skipped without a warning.
+- A job that moves between Active Job and Sidekiq
 - `Sidekiq::IterableJob`, which gives its arguments to `build_enumerator` instead of `perform`
 - Schedules in sidekiq-scheduler's config
 

@@ -19,8 +19,8 @@ module StrongJobs
     SENDS = %i[public_send send __send__].freeze
     # Calls that may queue the job without us seeing how.
     INDIRECT = [*SENDS, :method, :public_method].freeze
-    # Sidekiq's own ways to queue a job. The last two take the delay first.
-    SIDEKIQ_QUEUES = %i[perform_async perform_bulk perform_in perform_at].freeze
+    # Sidekiq's own ways to queue a job. push_bulk comes from the sidekiq-bulk gem.
+    SIDEKIQ_QUEUES = %i[perform_async perform_in perform_at perform_bulk push_bulk].freeze
     RUN_NOW = %i[perform_now perform_inline perform_sync].freeze
 
     attr_reader :path, :definitions, :calls, :references, :errors, :error_lines
@@ -141,7 +141,7 @@ module StrongJobs
         return
       end
 
-      lists = SIDEKIQ_QUEUES.include?(name) ? sidekiq_arguments(name, arguments) : [Arguments.from(arguments)]
+      lists = SIDEKIQ_QUEUES.include?(name) ? sidekiq_arguments(name, arguments, node.block) : [Arguments.from(arguments)]
       lists.each do |list|
         @calls << Call.new(constant:, nesting: @nesting.dup, name:, arguments: list,
                            runs_now: RUN_NOW.include?(name) ? name : @run_now[node],
@@ -150,19 +150,38 @@ module StrongJobs
     end
 
     # What Sidekiq gives perform, for each job the call queues.
-    def sidekiq_arguments(name, nodes)
+    def sidekiq_arguments(name, nodes, block)
       first = nodes.first
-      if name == :perform_bulk
-        # perform_bulk([[1, 2], [3, 4]]) queues two jobs. Any other list is one we can't read.
-        plain = first.is_a?(Prism::ArrayNode) && first.elements.all?(Prism::ArrayNode)
-        return [Arguments.new(count: 0, keywords: [], dynamic: true)] unless plain
-        lists = first.elements.map(&:elements)
-      else
-        delay = %i[perform_in perform_at].include?(name) && !first.is_a?(Prism::SplatNode)
-        lists = [delay ? nodes.drop(1) : nodes]
+      lists = case name
+      when :perform_bulk then lists_in(first)
+      when :push_bulk then list_from(block)
+      when :perform_in, :perform_at
+        # The delay comes first, unless it's somewhere inside *args or `...`.
+        [first.is_a?(Prism::SplatNode) || first.is_a?(Prism::ForwardingArgumentsNode) ? nodes : nodes.drop(1)]
+      else [nodes]
       end
+      return [Arguments.new(count: 0, keywords: [], dynamic: true)] unless lists
+
       lists.map { |list| Arguments.from(list.last.is_a?(Prism::KeywordHashNode) ? [*list[...-1], one_hash(list.last)] : list) }
     end
+
+    # The lists in [[1, 2], [3, 4]] or ids.map { |id| [id, 2] }, or nil if we can't read them.
+    def lists_in(node)
+      if node.is_a?(Prism::ArrayNode)
+        node.elements.map(&:elements) if node.elements.all?(Prism::ArrayNode)
+      elsif node.is_a?(Prism::CallNode) && %i[map collect filter_map].include?(node.name)
+        list_from(node.block)
+      end
+    end
+
+    # The list a block ends with. With `next`, it could give something else.
+    def list_from(block)
+      return unless block.is_a?(Prism::BlockNode) && block.body.is_a?(Prism::StatementsNode)
+      last = block.body.body.last
+      [last.elements] if last.is_a?(Prism::ArrayNode) && !next_in?(block)
+    end
+
+    def next_in?(node) = node.is_a?(Prism::NextNode) || node.compact_child_nodes.any? { |child| next_in?(child) }
 
     # Sidekiq sends keywords as one last hash, so one pair stands in for all of them. With only **options, there may be no hash.
     def one_hash(node) = node.elements.find { |e| e.is_a?(Prism::AssocNode) } || node.elements.first

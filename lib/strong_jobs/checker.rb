@@ -28,11 +28,13 @@ module StrongJobs
 
     def findings
       # Jobs that share a perform method, such as a parent and its children, are checked together.
-      changed(@before.jobs & @after.jobs).group_by(&:last).filter_map do |(old, new), pairs|
+      # Sidekiq jobs are kept apart from Active Jobs, since they send keywords differently.
+      groups = changed(@before.jobs & @after.jobs).group_by { |name, change| [*change, @before.sidekiq?(name)] }
+      groups.filter_map do |(old, new, sidekiq), pairs|
         jobs = pairs.map(&:first)
         signatures = [old.signature, new.signature]
         # Sidekiq never sends keywords, so an optional one can't be in the queue.
-        signatures.map! { |s| s.with(optional_keywords: [], keyword_rest: false) } if jobs.any? { |job| @before.sidekiq?(job) }
+        signatures.map! { |s| s.with(optional_keywords: [], keyword_rest: false) } if sidekiq
         problems = queue_problems(jobs, *signatures) + old_server_problems(jobs, *signatures)
         next if problems.empty?
 

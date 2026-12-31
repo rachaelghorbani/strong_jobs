@@ -29,7 +29,8 @@ class SidekiqTest < Minitest::Test
       "::Sidekiq::Job" => ["", "include ::Sidekiq::Job"],
       "with other modules" => ["", "include Comparable, Sidekiq::Job"],
       "parent" => ["class ApplicationJob\n include Sidekiq::Job\nend", "", " < ApplicationJob"],
-      "module" => ["module Runs\n extend ActiveSupport::Concern\n included do\n include Sidekiq::Job\n end\nend", "include Runs"]
+      "module" => ["module Runs\n extend ActiveSupport::Concern\n included do\n include Sidekiq::Job\n end\nend", "include Runs"],
+      "prepended module" => ["module Runs\n include Sidekiq::Job\nend", "prepend Runs"]
     }.each do |name, (setup, body, parent)|
       app = ->(params) { codebase("#{setup}\nclass ExportJob#{parent}\n #{body}\n def perform(#{params}); end\nend\nExportJob.perform_async(1)") }
       findings = StrongJobs::Checker.new(app.("id"), app.("id, format")).findings
@@ -39,11 +40,11 @@ class SidekiqTest < Minitest::Test
   end
 
   def test_a_job_that_queues_itself_again
-    app = lambda do |params, sent|
-      codebase("class ExportJob\n include Sidekiq::Job\n def perform(#{params})\n later { |delay| self.class.perform_in(delay, #{sent}) }\n end\nend")
+    ["later { |delay| self.class.perform_in(delay, %s) }", "self.class.perform_async(%s)"].each do |call|
+      app = ->(params, sent) { codebase("class ExportJob\n include Sidekiq::Job\n def perform(#{params})\n #{format(call, sent)}\n end\nend") }
+      problems = StrongJobs::Checker.new(app.("event", "event"), app.("event, source = nil", "event, 1")).findings.flat_map(&:problems)
+      assert_equal [[:old_server, [:source], 1]], problems.map { |p| [p.where, p.extra, p.calls.size] }, call
     end
-    problems = StrongJobs::Checker.new(app.("event", "event"), app.("event, source = nil", "event, 1")).findings.flat_map(&:problems)
-    assert_equal [[:old_server, [:source], 1]], problems.map { |p| [p.where, p.extra, p.calls.size] }
   end
 
   def test_jobs_that_only_run_now_are_skipped
@@ -64,10 +65,53 @@ class SidekiqTest < Minitest::Test
   end
 
   def test_a_list_of_jobs_it_cannot_read
-    bulk = "ExportJob.perform_bulk(ids.map { |id| [id] }, batch_size: 100)"
+    bulk = "ExportJob.perform_bulk(lists, batch_size: 100)"
     assert_equal [%i[queue extra_arguments]], sidekiq("id, format = nil", "id", calls: "ExportJob.perform_async(1); #{bulk}")
     assert_equal [%i[queue extra_arguments]], sidekiq("id, format = nil", "id", calls: "ExportJob.perform_async(1); Sidekiq::Client.push_bulk('class' => ExportJob, 'args' => list)")
     assert_empty sidekiq("id", "id, format = nil", calls: bulk)
+  end
+
+  def test_lists_built_in_a_block
+    ["perform_bulk(ids.map { |id| [%s] })", "perform_bulk(ids.map do |id|\n name = id\n [%s]\n end, batch_size: 5)", "push_bulk(ids) { |id| [%s] }",
+     "perform_bulk(ids.collect { |id| [%s] })", "perform_bulk(ids.filter_map { |id| [%s] })"].each do |call|
+      send = ->(values) { "ExportJob.#{format(call, values)}" }
+      ["id, 2", "id, size: 2", "id, 2, *more"].each do |values|
+        assert_equal [%i[old_server extra_arguments]], sidekiq("id", "id, format = nil, *rest", calls: send.("id"), new_calls: send.(values)), send.(values)
+      end
+      assert_equal [%i[queue missing_arguments]], sidekiq("id, format = nil", "id, format", calls: send.("id"), new_calls: ""), call
+      assert_empty sidekiq("id, format = nil", "id", calls: send.("id")), call
+    end
+  end
+
+  def test_blocks_it_cannot_read
+    ["perform_bulk([[1], *more])", "perform_bulk(ids.map { |id| next [id, 2] if id; [id] })", "perform_bulk(ids.map { |id| list(id) })", "perform_bulk(ids.map(&:list))",
+     "perform_bulk(ids.map { |id| [id] }.compact)", "perform_bulk(ids.group_by { |id| [id] })", "perform_bulk(ids.map {})",
+     "push_bulk(ids)", "push_bulk(ids, &block)", "push_bulk(ids) { |id| list(id) }", "push_bulk(ids) { |id| next [id, 2] if id; [id] }"].each do |call|
+      assert_equal [%i[queue extra_arguments]], sidekiq("id, format = nil", "id", calls: "ExportJob.perform_async(1); ExportJob.#{call}"), call
+    end
+  end
+
+  def test_forwarded_arguments_are_not_the_delay
+    old = "ExportJob.perform_async(1)\n end\n def later(...)\n"
+    assert_equal [%i[queue extra_arguments]], sidekiq("id, format = nil", "id", calls: "#{old} ExportJob.perform_in(...)")
+    assert_equal [%i[queue extra_arguments]], sidekiq("id, format = nil", "id", calls: "#{old.sub("...", "delay, ...")} ExportJob.perform_in(delay, ...)")
+    # Nothing but the forwarded arguments is dropped, so the call is dynamic with none we can see.
+    file = StrongJobs::SourceFile.new("a.rb", "def later(...) = ExportJob.perform_in(...)")
+    assert_equal [[0, true]], file.calls.map { |c| [c.arguments.count, c.arguments.dynamic] }
+  end
+
+  def test_an_active_job_and_a_sidekiq_job_that_share_perform
+    app = lambda do |params, call|
+      codebase("module Runs\n def perform(#{params}); end\nend\nclass RailsJob < ApplicationJob\n include Runs\nend\n" \
+               "class PlainJob\n include Sidekiq::Job\n include Runs\nend\n#{call}")
+    end
+    findings = StrongJobs::Checker.new(app.("id, format: nil", "RailsJob.perform_later(1, format: 2); PlainJob.perform_async(1)"), app.("id", "")).findings
+    assert_equal [["RailsJob", [%i[queue extra_arguments]]]], findings.map { |f| [f.job, f.problems.map { |p| [p.where, p.kind] }] }
+  end
+
+  def test_a_class_with_a_similar_name_is_not_sidekiqs
+    app = ->(params) { codebase("module App\n module Sidekiq\n module Job; end\n end\n class ExportJob\n include Sidekiq::Job\n def perform(#{params}); end\n end\nend") }
+    assert_empty StrongJobs::Checker.new(app.("id"), app.("id, format")).findings
   end
 
   def test_a_schedule_can_queue_it
@@ -84,7 +128,7 @@ class SidekiqTest < Minitest::Test
 
   def test_keywords_arrive_as_one_hash
     assert_empty sidekiq("id, options", "id, settings", calls: "ExportJob.perform_async(1, user_id: 2)")
-    ["user_id: 2", "'user_id' => 2", "user_id: 2, **opts"].each do |hash|
+    ["user_id: 2", "'user_id' => 2", "user_id: 2, **opts", "**opts, user_id: 2"].each do |hash|
       problems = sidekiq_check("id", "id, options = nil", calls: "ExportJob.perform_async(1)", new_calls: "ExportJob.perform_async(1, #{hash})").flat_map(&:problems)
       assert_equal ["ArgumentError: wrong number of arguments (given 2, expected 1)"], problems.map(&:error), hash
       assert_equal [false], problems.flat_map(&:calls).map { |c| c.arguments.dynamic }, hash
