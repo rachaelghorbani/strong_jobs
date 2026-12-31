@@ -8,7 +8,7 @@ module StrongJobs
   Definition = Data.define(:name, :superclass, :prepends, :includes, :retries, :methods, :nesting)
 
   # A call on a class, like ExportJob.perform_later(user).
-  # runs_now is :perform_now or :perform if the job runs on the spot, or nil.
+  # runs_now is the method's name if the job runs on the spot, like :perform_now, or nil.
   Call = Data.define(:constant, :nesting, :name, :arguments, :runs_now, :path, :line)
 
   # A class used as a value, like `job_class = ExportJob` or "ExportJob".constantize.
@@ -19,6 +19,9 @@ module StrongJobs
     SENDS = %i[public_send send __send__].freeze
     # Calls that may queue the job without us seeing how.
     INDIRECT = [*SENDS, :method, :public_method].freeze
+    # Sidekiq's own ways to queue a job. The last two take the delay first.
+    SIDEKIQ_QUEUES = %i[perform_async perform_bulk perform_in perform_at].freeze
+    RUN_NOW = %i[perform_now perform_inline perform_sync].freeze
 
     attr_reader :path, :definitions, :calls, :references, :errors, :error_lines
 
@@ -132,16 +135,37 @@ module StrongJobs
       if (constant = constant_name(receiver))
         # Left out of @receivers, the class counts as passed around. That includes a saved `ExportJob.set(...)`.
         @receivers[receiver] = true unless INDIRECT.include?(name) || (name == :set && !@receivers.key?(node))
-      elsif name == :perform_later && @current && own_class?(receiver)
+      elsif [:perform_later, *SIDEKIQ_QUEUES].include?(name) && @current && own_class?(receiver)
         constant = "::#{@current.name}"
       else
         return
       end
 
-      @calls << Call.new(constant:, nesting: @nesting.dup, name:, arguments: Arguments.from(arguments),
-                         runs_now: name == :perform_now ? name : @run_now[node],
-                         path: @path, line: node.location.start_line)
+      lists = SIDEKIQ_QUEUES.include?(name) ? sidekiq_arguments(name, arguments) : [Arguments.from(arguments)]
+      lists.each do |list|
+        @calls << Call.new(constant:, nesting: @nesting.dup, name:, arguments: list,
+                           runs_now: RUN_NOW.include?(name) ? name : @run_now[node],
+                           path: @path, line: node.location.start_line)
+      end
     end
+
+    # What Sidekiq gives perform, for each job the call queues.
+    def sidekiq_arguments(name, nodes)
+      first = nodes.first
+      if name == :perform_bulk
+        # perform_bulk([[1, 2], [3, 4]]) queues two jobs. Any other list is one we can't read.
+        plain = first.is_a?(Prism::ArrayNode) && first.elements.all?(Prism::ArrayNode)
+        return [Arguments.new(count: 0, keywords: [], dynamic: true)] unless plain
+        lists = first.elements.map(&:elements)
+      else
+        delay = %i[perform_in perform_at].include?(name) && !first.is_a?(Prism::SplatNode)
+        lists = [delay ? nodes.drop(1) : nodes]
+      end
+      lists.map { |list| Arguments.from(list.last.is_a?(Prism::KeywordHashNode) ? [*list[...-1], one_hash(list.last)] : list) }
+    end
+
+    # Sidekiq sends keywords as one last hash, so one pair stands in for all of them. With only **options, there may be no hash.
+    def one_hash(node) = node.elements.find { |e| e.is_a?(Prism::AssocNode) } || node.elements.first
 
     # Inside the job itself: perform_later(...) or self.class.perform_later(...)
     def own_class?(node)

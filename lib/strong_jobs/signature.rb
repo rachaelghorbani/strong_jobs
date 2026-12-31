@@ -12,7 +12,9 @@ module StrongJobs
           keywords << (key.unescaped.scrub.to_sym if key.is_a?(Prism::SymbolNode))
         end
       end
-      unclear, clear = nodes.partition { |n| n.is_a?(Prism::SplatNode) || n.is_a?(Prism::ForwardingArgumentsNode) }
+      unclear, clear = nodes.partition do |n|
+        [Prism::SplatNode, Prism::ForwardingArgumentsNode, Prism::AssocSplatNode].include?(n.class)
+      end
 
       new(count: clear.size, keywords:, dynamic: unclear.any? || keywords.include?(nil))
     end

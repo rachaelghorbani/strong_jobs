@@ -5,7 +5,7 @@ Gem::Specification.new do |spec|
   spec.version = StrongJobs::VERSION
   spec.authors = ["Rachael Ghorbani"]
   spec.summary = "Catch job argument changes that break during a deploy"
-  spec.description = "Compares your branch with main and warns when a change to an Active Job's arguments " \
+  spec.description = "Compares your branch with main and warns when a change to an Active Job or Sidekiq job's arguments " \
                      "would break jobs already in the queue, or servers still running the old code."
   spec.homepage = "https://github.com/rachaelghorbani/strong_jobs"
   spec.license = "MIT"

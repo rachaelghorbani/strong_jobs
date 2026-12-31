@@ -30,8 +30,10 @@ module StrongJobs
       # Jobs that share a perform method, such as a parent and its children, are checked together.
       changed(@before.jobs & @after.jobs).group_by(&:last).filter_map do |(old, new), pairs|
         jobs = pairs.map(&:first)
-        problems = queue_problems(jobs, old.signature, new.signature) +
-          old_server_problems(jobs, old.signature, new.signature)
+        signatures = [old.signature, new.signature]
+        # Sidekiq never sends keywords, so an optional one can't be in the queue.
+        signatures.map! { |s| s.with(optional_keywords: [], keyword_rest: false) } if jobs.any? { |job| @before.sidekiq?(job) }
+        problems = queue_problems(jobs, *signatures) + old_server_problems(jobs, *signatures)
         next if problems.empty?
 
         Finding.new(job: jobs.include?(new.owner) ? new.owner : jobs.first, before: old, after: new,
@@ -42,7 +44,7 @@ module StrongJobs
     def warnings
       changed((@before.classes & @after.classes) - (@before.jobs & @after.jobs)).filter_map do |name, _|
         next unless (parent = @after.unseen_parent(name))
-        "Skipped #{name}: its parent class #{parent} isn't in this repo, so strong_jobs can't tell if it's an Active Job."
+        "Skipped #{name}: its parent class #{parent} isn't in this repo, so strong_jobs can't tell if it's a job."
       end
     end
 

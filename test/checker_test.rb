@@ -239,7 +239,7 @@ class CheckerTest < Minitest::Test
     app = ->(params) { codebase("class ExportJob < SomeGem::BaseJob\n def perform(#{params}); end\nend\nclass Plain < SomeGem::Thing\n def perform(a); end\nend") }
     checker = StrongJobs::Checker.new(app.("a"), app.("a, b"))
     assert_empty checker.findings
-    assert_equal ["Skipped ExportJob: its parent class SomeGem::BaseJob isn't in this repo, so strong_jobs can't tell if it's an Active Job."], checker.warnings
+    assert_equal ["Skipped ExportJob: its parent class SomeGem::BaseJob isn't in this repo, so strong_jobs can't tell if it's a job."], checker.warnings
   end
 
   def test_reordering_only_counts_for_values_that_are_sent

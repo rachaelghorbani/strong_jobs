@@ -1,6 +1,8 @@
 module StrongJobs
   # Every class, method and call in one version of the app.
   class Codebase
+    SIDEKIQ = %w[Sidekiq::Job Sidekiq::Worker].freeze
+
     def initialize(files)
       @files = files
       @definitions = files.flat_map(&:definitions).group_by(&:name)
@@ -8,7 +10,10 @@ module StrongJobs
 
     def classes = @definitions.keys
 
-    def jobs = @jobs ||= classes.select { |name| job?(name) }
+    def jobs = @jobs ||= classes.select { |name| sidekiq?(name) || job?(name) }
+
+    # True if the job is written for Sidekiq directly, without Active Job.
+    def sidekiq?(name) = inherits?(name) { |d| d.includes.any? { |mod| SIDEKIQ.include?(resolve(mod, d.nesting)) } }
 
     # The perform method a job runs, which may come from a parent class or a module.
     # Returns nil if there isn't one, or if part of the class is somewhere we can't see.
@@ -29,8 +34,10 @@ module StrongJobs
 
     # Calls that put this job in the queue. If the job is retried, a perform_now that fails does too.
     def queued_calls(name)
+      # Sidekiq jobs only have a perform_later in schedules, where ScheduleFile uses it for both kinds.
+      ways = sidekiq?(name) ? [:perform_later, *SourceFile::SIDEKIQ_QUEUES] : %i[perform_later perform_now new]
       calls_to(name).select do |c|
-        %i[perform_later perform_now new].include?(c.name) && (!c.runs_now || (c.runs_now == :perform_now && retried?(name)))
+        ways.include?(c.name) && (!c.runs_now || (c.runs_now == :perform_now && retried?(name)))
       end
     end
 
@@ -47,13 +54,16 @@ module StrongJobs
 
     private
 
-    # True if the job, a parent class or a module uses retry_on or retry_job.
-    def retried?(name, seen = [])
+    # True if the job uses retry_on or retry_job.
+    def retried?(name) = inherits?(name) { |d| d.retries.any? }
+
+    # True if the block is true for the class, a parent class or a module.
+    def inherits?(name, seen = [], &check)
       return false if seen.include?(name) || !(parts = @definitions[name])
       seen << name
 
-      parts.any? { |d| d.retries.any? || (d.prepends + d.includes).any? { |mod| retried?(resolve(mod, [d.name, *d.nesting]), seen) } } ||
-        retried?(parent_of(name), seen)
+      parts.any? { |d| check.(d) || (d.prepends + d.includes).any? { |mod| inherits?(resolve(mod, [d.name, *d.nesting]), seen, &check) } } ||
+        inherits?(parent_of(name), seen, &check)
     end
 
     def perform_from(parts, kind, seen)
